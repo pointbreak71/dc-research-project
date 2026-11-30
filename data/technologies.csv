@@ -1,3 +1,6 @@
-i,name,capex_per_kW,fom_per_kW_yr,IG,heat_rate_MMBtu_per_MWh,vom,cG,alpha_normal,alpha_hot,ramp,yG,source
-E,"Reciprocating gas engines (~10 MW units, e.g. Wartsila 34SG)",2240.0,40.0,270000.0,8.295,6.4,37.50625,0.95,0.92,1.0,2,"15.S09 project final, table 5"
-F,"Solid oxide fuel cells (~300 kW modules, e.g. Bloom)",4000.0,45.0,450000.0,6.469,0.6,24.858750000000004,0.98,0.98,0.1,1,"15.S09 project final, table 5"
+i,name,ownership,capex_per_kW,fom_per_kW_yr,lease_per_kW_yr,life_yr,resale_frac,heat_rate_MMBtu_per_MWh,vom,alpha_normal,alpha_hot,ramp,lead_time_yr,unit_MW,min_build_MW,source,type,cG
+E,Reciprocating gas engines (owned),own,2240.0,39.57,0.0,20,0.5,8.295,6.4,0.95,0.92,1.0,2.0,10.0,0.0,"EIA AEO2023 Table 3, internal combustion engine (2022$); lead time EIA 2 yr",Data,34.354150000000004
+F,Solid oxide fuel cells (owned),own,8287.0,37.77,0.0,20,0.5,6.469,0.72,0.98,0.98,0.1,0.25,0.3,0.0,"EIA AEO2026 Table 3, fuel cells (2025$, total overnight); lead time Bloom Energy 'as little as 90 days'",Data,22.52053
+A,Aeroderivative gas turbines (owned),own,2275.0,9.99,0.0,20,0.5,9.447,5.97,0.95,0.88,1.0,2.0,34.0,0.0,"EIA AEO2026 Table 3, CT aeroderivative (2025$); lead time EIA 2 yr; unit GE LM2500XPRESS (~34 MW: 29 units ~1 GW)",Data,37.80639
+C,Combined-cycle gas turbine (owned),own,1086.0,16.23,0.0,30,0.0,6.226,3.49,0.95,0.9,1.0,5.0,300.0,0.0,"EIA AEO2026 Table 3, CC single-shaft (2025$); lead time 5 yr: earliest new CC online 2030+ (Wood Mackenzie via APPA, Jul 2025)",Data+Assumption,24.47162
+R,Rented mobile gas generation (lease),rent,0.0,0.0,300.0,1,0.0,9.447,5.97,0.95,0.88,1.0,0.25,2.5,0.0,Assumption: lease $25/kW-month incl. O&M (no published rate found); performance as aeroderivative; 2.5 MW units (VoltaGrid at xAI),Assumption,37.80639

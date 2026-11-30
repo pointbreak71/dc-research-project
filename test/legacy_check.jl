@@ -5,7 +5,7 @@ previous version's headline results (test/legacy_results.csv) to solver toleranc
 Usage: julia --project=. test/legacy_check.jl
 """
 
-include(joinpath(@__DIR__, "..", "src", "model.jl"))
+isdefined(Main, :load_case) || include(joinpath(@__DIR__, "..", "src", "model.jl"))
 using CSV, DataFrames, Printf
 
 function legacy_check()

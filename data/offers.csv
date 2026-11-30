@@ -1,3 +1,5 @@
-k,name,ycon,P,F,U,H
-K1,Firm (late),4,230.0,2.4e7,1.0e8,0.0
-K2,Flexible (early),1,230.0,1.2e7,4.0e7,44.0
+k,name,ycon,P,F,U,H,firm_share,convert_year,source
+K0,No grid (islanded),99,0.0,0.0,0.0,0.0,0.0,99,-
+K1,Firm (late),4,230.0,2.4e7,1.0e8,0.0,1.0,99,"Assumption: year 4 (~4-yr average wait, JLL 2026); charges stylised (previous version)"
+K2,Flexible (early),1,230.0,1.2e7,4.0e7,44.0,0.0,99,H = 0.5% of hours (Norris et al. 2025); charges stylised (previous version)
+K3,Split: firm + conditional firm,1,230.0,2.4e7,1.0e8,70.0,0.5,4,"Camus et al. 2025: firm 154-326 of 500 MW, conditional firm curtailed 40-70 h/yr until upgrades; firm at K1's year and charges"

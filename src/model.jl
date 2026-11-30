@@ -318,9 +318,9 @@ fixed_charge_pv(d::CaseData, o::Offer) =
 
 # ============================================================================ year groups
 """Group years with identical operating problems: (rep year, years, Σδ)."""
-function year_groups(d::CaseData, o::Offer; aggregate = true, theta = (w, y) -> d.theta[w, y])
+function year_groups(d::CaseData, o::Offer; aggregate = true, theta = (w, y) -> d.theta[w, y], W = d.W)
     aggregate || return [(y, [y], d.delta[y]) for y in d.Y]
-    sig(y) = (connected(o, y), y < d.conv[o.k], Tuple(avail(d, i, y) for i in d.I), Tuple(theta(w, y) for w in d.W), d.mu[y])
+    sig(y) = (connected(o, y), y < d.conv[o.k], Tuple(avail(d, i, y) for i in d.I), Tuple(theta(w, y) for w in W), d.mu[y])
     groups = Dict{Any,Vector{Int}}()
     for y in d.Y
         push!(get!(groups, sig(y), Int[]), y)
@@ -341,7 +341,7 @@ function build_model(d::CaseData, op::Options, o::Offer; fix_G = nothing, scenar
     W = scenarios === nothing ? d.W : scenarios
     pw = Dict(w => d.p[w] / sum(d.p[v] for v in W) for w in W)
     θ(w, y) = theta_override === nothing ? d.theta[w, y] : theta_override[w]
-    YG = year_groups(d, o; aggregate = aggregate_years, theta = θ)
+    YG = year_groups(d, o; aggregate = aggregate_years, theta = θ, W = W)
     Yr = [g[1] for g in YG]
     T, J, I = d.T, d.J, d.I
     IP = [(i, p) for i in I for p in PLANS]
@@ -350,18 +350,21 @@ function build_model(d::CaseData, op::Options, o::Offer; fix_G = nothing, scenar
     m = Model(() -> Gurobi.Optimizer(grb_env()))
     silent && set_silent(m)
     set_optimizer_attribute(m, "MIPGap", 1e-6)
+    nthreads = parse(Int, get(ENV, "GRB_THREADS", "0"))
+    nthreads > 0 && set_optimizer_attribute(m, "Threads", nthreads)
 
     @variable(m, G[I, PLANS] >= 0)
     @variable(m, x[J, W, Yr, T] >= 0)
     @variable(m, u[J, W, Yr, T] >= 0)
     @variable(m, o_[J, W, Yr, T] >= 0)
     @variable(m, S[J, W, Yr, T] >= 0)
-    @variable(m, g[I, PLANS, W, Yr, T] >= 0)
+    ok = Dict((i, p) => usable(d, op, o, i, p) for (i, p) in IP)
+    IPu = Tuple{String,Symbol}[ip for ip in IP if ok[ip]]          # plant plans that can run
+    @variable(m, g[IPu, W, Yr, T] >= 0)
     @variable(m, q[W, Yr, T] >= 0)
     @variable(m, s[W, Yr, T] >= 0)
 
     # ---- stage 1: availability, size limits, minimum builds, islanded reserve
-    ok = Dict((i, p) => usable(d, op, o, i, p) for (i, p) in IP)
     for (i, p) in IP
         ok[i, p] || fix(G[i, p], 0.0; force = true)
         fix_G !== nothing && ok[i, p] && fix(G[i, p], get(fix_G, (i, p), 0.0); force = true)
@@ -398,17 +401,18 @@ function build_model(d::CaseData, op::Options, o::Offer; fix_G = nothing, scenar
         @constraint(m, busy + s[w, y, t] <= d.C)                                                # C5 GPUs
         @constraint(m, s[w, y, t] <= d.C * (1 - gs))                                            # power-down only without grid
         @constraint(m, d.PUE * (d.e * busy + d.e0 * (d.C - busy - s[w, y, t])) ==               # C6 power balance
-            sum(g[i, p, w, y, t] for (i, p) in IP) + q[w, y, t])
-        for (i, p) in IP
+            sum(g[ip, w, y, t] for ip in IPu; init = 0.0) + q[w, y, t])
+        for ip in IPu
+            i, p = ip
             cap = d.alpha[i, t] * avail(d, i, y) * window(d, op, o, i, p, y, t)
-            if cap <= 0 || !ok[i, p]
-                fix(g[i, p, w, y, t], 0.0; force = true)
+            if cap <= 0
+                fix(g[ip, w, y, t], 0.0; force = true)
                 continue
             end
-            @constraint(m, g[i, p, w, y, t] <= cap * G[i, p])                                   # C7 plant
+            @constraint(m, g[ip, w, y, t] <= cap * G[i, p])                                     # C7 plant
             if d.R[i] < 1 && !d.first_of_block[t]                                               # C8 ramp
-                @constraint(m, g[i, p, w, y, t] - g[i, p, w, y, t-1] <= d.R[i] * G[i, p])
-                @constraint(m, g[i, p, w, y, t-1] - g[i, p, w, y, t] <= d.R[i] * G[i, p])
+                @constraint(m, g[ip, w, y, t] - g[ip, w, y, t-1] <= d.R[i] * G[i, p])
+                @constraint(m, g[ip, w, y, t-1] - g[ip, w, y, t] <= d.R[i] * G[i, p])
             end
         end
         @constraint(m, q[w, y, t] <= d.P[o.k] * gs)                                            # C9 grid
@@ -417,7 +421,7 @@ function build_model(d::CaseData, op::Options, o::Offer; fix_G = nothing, scenar
     op_val(w, y) = sum(
         d.wt[t] * (
             d.mu[y] * sum(d.r[j] * x[j, w, y, t] - d.rho[j] * o_[j, w, y, t] - d.phi[j] * u[j, w, y, t] for j in J) -
-            sum(cG(d, i) * g[i, p, w, y, t] for (i, p) in IP) - d.lambda[t] * q[w, y, t]
+            sum(cG(d, ip[1]) * g[ip, w, y, t] for ip in IPu; init = 0.0) - d.lambda[t] * q[w, y, t]
         ) for t in T)
     Δ = Dict(gr[1] => gr[3] for gr in YG)
     pc = Dict((i, p) => plant_cost(d, op, o, i, p) for (i, p) in IP)
@@ -426,6 +430,7 @@ function build_model(d::CaseData, op::Options, o::Offer; fix_G = nothing, scenar
 
     m.ext[:W], m.ext[:pw], m.ext[:YG], m.ext[:offer], m.ext[:opts], m.ext[:pc] = W, pw, YG, o, op, pc
     m.ext[:theta] = θ
+    m.ext[:IPu] = IPu
     return m
 end
 
@@ -439,10 +444,19 @@ plant(m) = Dict((string(i), p) => value(m[:G][i, p]) for i in axes(m[:G], 1) for
 plant_by_tech(d, m) = (Gv = plant(m); Dict(i => Gv[i, :keep] + Gv[i, :ret] for i in d.I))
 
 """Solve every offer `op` allows and return (best model, Dict(offer label => objective))."""
-function solve_config(d::CaseData, op::Options; kw...)
+const SOLVE_LOG = NamedTuple[]
+
+function solve_config(d::CaseData, op::Options; only = nothing, kw...)
     best, vals = nothing, Dict{String,Float64}()
     for o in offers(d, op)
-        m = solve!(build_model(d, op, o; kw...))
+        only !== nothing && !(o.k in only) && continue
+        t0 = time()
+        m = build_model(d, op, o; kw...)
+        t1 = time()
+        solve!(m)
+        push!(SOLVE_LOG, (offer = label(o), vars = num_variables(m),
+            cons = num_constraints(m; count_variable_in_set_constraints = false),
+            binaries = count(is_binary, all_variables(m)), build_s = t1 - t0, solve_s = solve_time(m)))
         vals[label(o)] = objective_value(m)
         (best === nothing || objective_value(m) > objective_value(best) + 1e-6) && (best = m)
     end
@@ -468,7 +482,7 @@ function npv_breakdown(d::CaseData, m)
             rev += wt * d.mu[y] * sum(d.r[j] * value(x[j, w, y, t]) for j in d.J)
             pen_o += wt * d.mu[y] * sum(d.rho[j] * value(o_[j, w, y, t]) for j in d.J)
             pen_u += wt * d.mu[y] * sum(d.phi[j] * value(u[j, w, y, t]) for j in d.J)
-            fuel += wt * sum(cG(d, i) * value(g[i, p, w, y, t]) for (i, p) in IP)
+            fuel += wt * sum(cG(d, ip[1]) * value(g[ip, w, y, t]) for ip in m.ext[:IPu]; init = 0.0)
             grid += wt * d.lambda[t] * value(q[w, y, t])
         end
         push!(rows, (
@@ -485,8 +499,8 @@ bridge = before connection, backup = curtailed hours after connection, btm = oth
 function generation_by_role(d::CaseData, m)
     o, g = m.ext[:offer], m[:g]
     out = Dict((i, r) => 0.0 for i in d.I for r in (:bridge, :backup, :btm))
-    for w in m.ext[:W], (y, ys, _) in m.ext[:YG], t in d.T, i in d.I, p in PLANS
-        v = m.ext[:pw][w] * length(ys) * d.wt[t] * value(g[i, p, w, y, t]) / 1e3
+    for w in m.ext[:W], (y, ys, _) in m.ext[:YG], t in d.T, (i, p) in m.ext[:IPu]
+        v = m.ext[:pw][w] * length(ys) * d.wt[t] * value(g[(i, p), w, y, t]) / 1e3
         v < 1e-9 && continue
         role = !connected(o, y) ? :bridge : curt(d, o, y, t) > 0 ? :backup : :btm
         out[i, role] += v
@@ -521,7 +535,7 @@ function operations_summary(d::CaseData, m)
             dropped_GPUh = ann(t -> sum(value(u[j, w, y, t]) for j in d.J)),
             overdue_GPUh_h = ann(t -> sum(value(o_[j, w, y, t]) for j in d.J)),
             grid_GWh = ann(t -> value(q[w, y, t])) / 1e3,
-            (Symbol("gen_", i, "_GWh") => ann(t -> sum(value(g[i, p, w, y, t]) for p in PLANS)) / 1e3 for i in d.I)...,
+            (Symbol("gen_", i, "_GWh") => ann(t -> sum(value(g[ip, w, y, t]) for ip in m.ext[:IPu] if ip[1] == i; init = 0.0)) / 1e3 for i in d.I)...,
         ))
     end
     return DataFrame(rows)

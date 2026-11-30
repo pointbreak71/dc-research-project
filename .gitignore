@@ -16,7 +16,8 @@ env/
 
 # Data / outputs (keep sources, ignore generated files)
 data/raw/
-outputs/
+outputs/cache/
+outputs/*.log
 *.log
 
 # Course documents (kept locally, not in the repo)
@@ -28,3 +29,6 @@ outputs/
 # Node (report builder)
 node_modules/
 package-lock.json
+
+# Instructions for the AI assistant (kept locally)
+INSTRUCTIONS.md
