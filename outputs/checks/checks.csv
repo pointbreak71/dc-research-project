@@ -1,0 +1,8 @@
+check,pass,detail
+legacy reproduction (3 cases),true,previous version's data and options; see test/legacy_check.jl
+year aggregation exact,true,3.853504e+09 vs 3.853504e+09
+K2 no plant: curtailment behaviour,true,compute in curtailed h 0.00e+00; urgent dropped outside curtailment 0.00e+00; deferrable dropped 0.00e+00
+K1 no plant: no compute before connection,true,0.00e+00 GPU-h
+bridge plant idle after connection,true,0.00e+00 GWh
+NPV components non-negative,true,min component 0.000e+00
+islanded N+1 reserve,true,hot-hour capacity 239.9 MW - largest unit 10.0 >= peak 229.9

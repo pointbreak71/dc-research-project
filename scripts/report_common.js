@@ -76,6 +76,7 @@ function table(header, rows, widths, { leftCols = 1, size = 16, center = [] } = 
     shading: isHead ? { fill: "E8EEF6", type: ShadingType.CLEAR } : undefined,
     margins: { top: 30, bottom: 30, left: 60, right: 60 },
     children: [new Paragraph({
+      spacing: { before: 0, after: 0, line: 228 },
       alignment: center.includes(i) ? AlignmentType.CENTER : i < leftCols ? AlignmentType.LEFT : AlignmentType.RIGHT,
       children: runs(String(txt), size, isHead ? { bold: true } : {}),
     })],

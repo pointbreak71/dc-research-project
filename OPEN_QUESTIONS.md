@@ -77,3 +77,15 @@ they move the results.
   structure as described in the instructions (short data subsections, a big parameter table, a
   configuration table with ticks and two result columns, options added one at a time). The
   reference (Energy 160, 720–739) is from memory: please check the page numbers.
+
+## Results that hinge on an assumption (please review)
+
+- **Flexible vs split ranking is set by the stylised charges.** With K1's charges the split offer
+  is worth $146m less than flexible service; charged like flexible service it would be worth
+  $17m more. Flexible service even beats a year-1 firm connection ($147m), purely because its
+  charges are $163m lower in present value. Real SB 6 / utility tariffs would settle this.
+- **Penalties on work that arrives before the campus has power** (kept from the proposal) add
+  $399m to the expected value of speed. Arguably a campus with no power has no customers to
+  penalise; dropping the penalty for unpowered years would lower the value of speed, not the ranking.
+- **Rented bridge plant wins** largely because it is assumed available within 3 months at
+  $25/kW-month. Doubling the rate costs $144m but does not change the choice; a real quote would help.

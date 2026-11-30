@@ -120,9 +120,11 @@ def fig_frontier():
         # mark where the chosen plant technology changes
         prev = None
         for T, v, r in pts:
-            techs = "+".join(i for i in "EFACR" if f(r[f"G_{i}_keep"]) + f(r[f"G_{i}_ret"]) > 0.5) or "none"
+            names = {"E": "engines", "F": "fuel cells", "A": "aeroderivatives", "C": "CCGT", "R": "rented"}
+            techs = " + ".join(names[i] for i in "EFACR" if f(r[f"G_{i}_keep"]) + f(r[f"G_{i}_ret"]) > 0.5) or "none"
             if prev is not None and techs != prev:
-                ax.annotate(techs, (T, v), textcoords="offset points", xytext=(0, 7), ha="center", fontsize=6.5, color=INK)
+                ax.annotate(techs, (T, v), textcoords="offset points", xytext=(4, -11 if k >= 2 else 6),
+                            ha="left", fontsize=6.5, color=INK)
             prev = techs
     flex = f(cfg["C-All"]["best_K2"]) / 1e9      # flexible offer, all plant roles available
     isl = f(cfg["C-All"]["best_K0"]) / 1e9
@@ -161,7 +163,7 @@ def fig_sensitivity():
     offers = [("K2", "Flexible (K2)"), ("K3", "Split (K3)"), ("K1", "Firm + plant (K1)"), ("K0", "Islanded (K0)")]
     labels = ["Base case"] + [f'{r["group"]}: {r["case"]}' for r in s]
     data = [base] + s
-    fig, ax = plt.subplots(figsize=(7.0, 4.6))
+    fig, ax = plt.subplots(figsize=(7.0, 4.2))
     ys = list(range(len(data)))
     for k, (key, lab) in enumerate(offers):
         xs = []
@@ -176,9 +178,11 @@ def fig_sensitivity():
     ax.set_yticks(ys)
     ax.set_yticklabels(labels, fontsize=7)
     ax.invert_yaxis()
-    ax.set_xscale("symlog", linthresh=100)
+    ax.set_xlim(-900, 40)
+    ax.set_xticks(range(-800, 1, 200))
+    ax.set_xticklabels([f"{v:,}" for v in range(-800, 1, 200)])
     ax.grid(axis="x", color=GRID, lw=0.8)
-    ax.legend(frameon=False, fontsize=7, labelcolor=INK, loc="lower left", ncol=2)
+    ax.legend(frameon=False, fontsize=7, labelcolor=INK, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=4)
     style(ax, "Expected NPV relative to the best option in that case (USD m; 0 = chosen)", "", ygrid=False)
     save(fig, "fig4_sensitivity.png")
 
