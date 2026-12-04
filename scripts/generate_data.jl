@@ -10,7 +10,7 @@ year) picked from the 2025 price year:
   * stress week: the Monday-start week holding the most of the year's 100 highest-price hours
     (weight 1);
   * one week per season: the week whose price duration curve and average daily price shape are
-    closest to that season's; weight = hours in the season (less the stress week) / 168.
+    closest to that season's; weight 12.75 each (the five weights sum to 52 weeks).
 Weeks containing a daylight-saving change are not eligible.
 Curtailment hours of an offer: the highest-price modelled hours, taken in price order while each
 one brings the weighted annual total closer to the offer's H (h/yr).
@@ -74,7 +74,7 @@ blocks = NamedTuple[]
 for s in ("winter", "spring", "summer", "fall")
     cand = [i for i in 1:nrow(weeks) if weeks.season[i] == s && i != stress_i]
     best = cand[argmin([season_distance(weeks.idx[i], s) for i in cand])]
-    wgt = (season_hours[s] - (stress.season == s ? HPW : 0)) / HPW
+    wgt = 12.75                                   # report appendix: 1 + 4 × 12.75 = 52 weeks
     push!(blocks, (name = s, start = weeks.start[best], idx = weeks.idx[best], w = wgt))
 end
 push!(blocks, (name = "stress", start = stress.start, idx = stress.idx, w = 1.0))
@@ -88,7 +88,7 @@ for (b, blk) in enumerate(blocks), (h, ix) in enumerate(blk.idx)
         t = (b - 1) * HPW + h, block = b, week = blk.name, week_start = blk.start, date = dt,
         hour_in_block = h, hod = pr.hod[ix], dow = (h - 1) ÷ 24, w = blk.w,
         lambda = pr.price[ix],
-        hot = month(dt) in 6:9 && pr.hod[ix] in 12:19,      # assumption: summer afternoons
+        hot = blk.name in ("summer", "stress") && pr.hod[ix] in 12:19,   # 12:00–20:00 in the summer and peak weeks
     ))
 end
 hours = DataFrame(rows)
@@ -118,21 +118,23 @@ tech = DataFrame(
     name = ["Reciprocating gas engines", "Aeroderivative / mobile gas turbines", "Industrial simple-cycle turbines",
         "Solid oxide fuel cells", "Combined-cycle plant"],
     capex_per_kW = [2240.0, 2275.0, 1158.0, 7818.0, 2200.0],
-    fom_per_kW_yr = [39.57, 9.99, 7.18, 37.77, 16.23],
+    fom_per_kW_yr = [39.6, 10.0, 7.2, 37.8, 16.2],
     vom = [6.40, 5.97, 4.17, 0.72, 3.49],
     heat_rate_MMBtu_per_MWh = [8.295, 9.447, 9.142, 6.469, 6.226],
     lead_yr = [1, 1, 1, 0, 4],
     life_yr = [20, 20, 20, 20, 30],
     alpha_normal = [0.95, 0.95, 0.95, 0.98, 0.95],
     alpha_hot = [0.92, 0.88, 0.88, 0.98, 0.90],
+    min_load = [0.3, 0.4, 0.5, 0.5, 0.5],
     ramp = [1.0, 1.0, 1.0, 0.10, 1.0],
-    wear_per_MW = [0.0, 32 * 1.43 / 2, 103 * 1.43 / 2, 0.0, 79 * 1.43 / 2],
+    startup_per_MW = [0.0, 46.0, 147.0, 0.0, 113.0],     # Kumar et al. (2012) cold start x 1.43 (2025 USD)
+    ramp_cost_per_MW = [0.0, 0.0, 0.0, 0.0, 0.0],        # cycling wear is charged per start
     source = [
-        "EIA AEO2023 (internal combustion engine); no wear cost (Wartsila)",
-        "EIA AEO2026 (CT aeroderivative); wear Kumar et al. (2012)",
-        "EIA AEO2026 (CT industrial frame); wear Kumar et al. (2012)",
-        "EIA AEO2026 (fuel cells, base overnight); ramp-limited",
-        "Capex GridLab (2025) market cost; O&M and heat rate EIA AEO2026; wear Kumar et al. (2012)",
+        "EIA AEO2023 (internal combustion engine); no start cost (Wartsila)",
+        "EIA (2026) (CT aeroderivative); start cost Kumar et al. (2012)",
+        "EIA (2026) (CT industrial frame); start cost Kumar et al. (2012)",
+        "EIA (2026) (fuel cells, base overnight); ramp-limited",
+        "Capex GridLab (2025); O&M and heat rate EIA (2026); start cost Kumar et al. (2012)",
     ],
 )
 tech.cG = tech.heat_rate_MMBtu_per_MWh .* GAS .+ tech.vom
@@ -179,16 +181,13 @@ end
 CSV.write(joinpath(DATA, "curtailment.csv"),
     DataFrame(k = repeat(["K1", "K2"]; inner = NT), t = repeat(1:NT, 2), E = vcat(zeros(NT), E2)))
 
-# ---------------------------------------------------------------- arrivals.csv (stylised shapes)
-shapeU(t) = (1 + 0.35 * cos(2π * (hours.hod[t] - 16) / 24)) * (hours.dow[t] >= 5 ? 0.9 : 1.0)
-shapeD(t) = (1 + 0.10 * cos(2π * (hours.hod[t] - 3) / 24)) * (hours.dow[t] >= 5 ? 1.05 : 1.0)
-scaled(shape, target) = (v = [shape(t) for t in 1:NT]; v .* (target / (sum(v) / NT)))
-AU = scaled(shapeU, UTIL * SHARE_U * C)
-AD = scaled(shapeD, UTIL * (1 - SHARE_U) * C)
+# ---------------------------------------------------------------- arrivals.csv
+# report appendix: class share × 0.75 C Δt × [1 + 0.2 sin(2π(h − 9)/24)], h = hour of day (peak 15:00, 90%)
+prof(t) = UTIL * C * (1 + 0.2 * sin(2π * (hours.hod[t] - 9) / 24))
 arr = DataFrame(j = String[], w = String[], t = Int[], A = Float64[])
 for w in scen.w, t in 1:NT
-    push!(arr, ("U", w, t, AU[t]))
-    push!(arr, ("D", w, t, AD[t]))
+    push!(arr, ("U", w, t, SHARE_U * prof(t)))
+    push!(arr, ("D", w, t, (1 - SHARE_U) * prof(t)))
 end
 CSV.write(joinpath(DATA, "arrivals.csv"), arr)
 

@@ -7,11 +7,13 @@ A two-stage stochastic linear program for a 200 MW (IT) AI campus in ERCOT, cali
 Abilene phase 1. Before compute demand is known, the hyperscaler chooses a grid offer — firm service
 from year 5 (K1) or flexible service from year 1 that is cut in the 144 highest-price hours a year
 (K2) — and how much on-site generation to build (reciprocating engines, aeroderivative turbines,
-industrial simple-cycle turbines, solid oxide fuel cells, combined cycle) and when to start building
-it. Then, for each demand scenario, year and hour, it serves, defers or drops urgent and deferrable
-work and runs its plant or buys from the grid. Julia / JuMP + Gurobi.
+industrial simple-cycle turbines, solid oxide fuel cells, combined cycle) and in which year to start
+building it. Then, for each demand scenario, year and hour, it serves, defers or drops urgent and
+deferrable work, switches GPUs on or off, commits and runs its plant (a linear relaxation of unit
+commitment with minimum loads and start-up costs) or buys from the grid. Julia / JuMP + Gurobi.
 
-The model is described in Section 4 of `reports/final_report_adjusted3.docx`.
+The model is described in Section 4 of `reports/final-project.docx`; the results are in Section 6 of
+`reports/final-project-results.docx`.
 
 ## Layout
 
@@ -20,10 +22,10 @@ The model is described in Section 4 of `reports/final_report_adjusted3.docx`.
 | `src/model.jl` | data loading, the extensive-form model, result summaries |
 | `scripts/fetch_ercot_prices.py` | downloads ERCOT 2025 day-ahead hub prices → `data/ercot_dam_2025.csv` |
 | `scripts/generate_data.jl` | writes every input CSV in `data/` (Table 1 of the report) |
-| `scripts/experiments.jl` | the experiments of Section 6 (Steps 1–5, sensitivity analysis) and model checks |
+| `scripts/experiments.jl` | the three experiments of Section 5.2 and model checks |
 | `scripts/run_experiments.jl` | single driver: runs everything, writes `outputs/<experiment>/*.csv` |
 | `scripts/plot_results.py` | Figures 1–3 → `outputs/figures/` |
-| `scripts/build_report.py` | builds `reports/final_report_adjusted3.docx` from the authors' draft `reports/final_report_adjusted2.docx` plus the results section (`scripts/results_text.py`, `scripts/docx_tools.py`) |
+| `scripts/build_report.py` | builds `reports/final-project-results.docx` from the authors' draft `reports/final-project.docx` by inserting the results under the Section 6 headings (`scripts/results_text.py`, `scripts/docx_tools.py`) |
 | `scripts/archive/`, `test/archive/` | earlier versions of the model's scripts, kept for reference |
 
 ## Reproduce every figure and table
@@ -36,7 +38,7 @@ julia --project=. -e 'using Pkg; Pkg.instantiate()'
 python3 -I scripts/fetch_ercot_prices.py 2025        # standard library only
 julia --project=. scripts/generate_data.jl
 
-# 2. all results (~21 min on an 8-core, 8 GB laptop; finished tasks are cached in outputs/cache/)
+# 2. all results (~75 min on an 8-core, 8 GB laptop; finished tasks are cached in outputs/cache/)
 julia --project=. scripts/run_experiments.jl
 
 # 3. figures and report
@@ -47,11 +49,9 @@ python3 -I scripts/build_report.py                    # standard library only
 
 | Output | Report item |
 |---|---|
-| `outputs/base/base.csv`, `npv_breakdown.csv` | Steps 1–3, Table 2 |
-| `outputs/breakeven/breakeven.csv`, `flexible_curve.csv` | Step 2, Figures 1–2 |
-| `outputs/generation/backup_by_curtailment.csv`, `backup_first_build.csv`, `bridge_by_firm_year.csv` | Steps 3–4, Figures 1 and 3 |
-| `outputs/uncertainty/vss_evpi.csv` | Step 5 |
-| `outputs/sensitivity/sensitivity.csv`, `breakeven_by_case.csv`, `flexible_curve_by_case.csv` | Sensitivity analysis, Figure 2, Table 3 |
+| `outputs/base/base.csv`, `builds.csv`, `npv_breakdown.csv` | Experiments 1–2 (Section 6.1–6.2, Tables 1–2, Figure 1) |
+| `outputs/sensitivity/curtailment_curve.csv`, `curtailment_crossing.csv`, `curtailment_builds.csv` | Experiment 3, curtailed hours (Figures 2, 4) |
+| `outputs/sensitivity/urgent_share.csv`, `urgent_share_builds.csv` | Experiment 3, urgent share (Table 3, Figures 3, 4) |
 | `outputs/checks/checks.csv`, `solve_log.csv`, `run_info.txt` | model checks, instance sizes, solve times |
 
 `ERCOT_HUB=HB_WEST julia --project=. scripts/generate_data.jl` switches the price hub. If this folder

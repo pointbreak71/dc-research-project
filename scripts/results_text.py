@@ -1,4 +1,5 @@
-"""Section 7 (Results) of the final report as WordprocessingML. Every number is read from outputs/*.csv."""
+"""Section 6 (Results) of final-project.docx as WordprocessingML, one block per existing heading.
+Every number is read from outputs/*.csv."""
 
 import csv
 from pathlib import Path
@@ -8,6 +9,9 @@ import docx_tools as X
 OUT = Path(__file__).resolve().parents[1] / "outputs"
 TECH = {"E": "reciprocating engines", "A": "aeroderivative turbines", "S": "industrial simple-cycle turbines",
         "F": "fuel cells", "C": "combined cycle"}
+TECH_CAP = {"E": "Reciprocating engines", "A": "Aeroderivative turbines", "S": "Industrial simple-cycle turbines",
+            "F": "Fuel cells", "C": "Combined cycle"}
+CF = {"E": 37.5, "A": 41.4, "S": 38.5, "F": 25.0, "C": 26.8}   # fuel and variable cost, USD/MWh (appendix)
 
 
 def rows(rel):
@@ -19,12 +23,20 @@ def f(x):
     return float(x)
 
 
+def tf(x):
+    return str(x).lower() == "true"
+
+
 def bn(v, d=2):
     return f"USD {f(v) / 1e9:.{d}f} billion"
 
 
 def bnn(v, d=2):
     return f"{f(v) / 1e9:.{d}f}"
+
+
+def m1(v):
+    return f"USD {f(v) / 1e6:.1f} million"
 
 
 def m(v):
@@ -35,185 +47,210 @@ def h(v):
     return f"{f(v):,.0f}"
 
 
+def mw(r, i):
+    return f(r["G_" + i])
+
+
 def plant_desc(r):
-    parts = [f"{f(r['G_' + i]):.0f} MW {TECH[i]}" for i in "EASFC" if f(r["G_" + i]) > 0.5]
-    return " and ".join(parts) if parts else "none"
+    parts = [f"{mw(r, i):.0f} MW of {TECH[i]}" for i in "EASFC" if mw(r, i) > 0.5]
+    return " and ".join(parts) if parts else "no plant"
 
 
-def results_xml(figs):
-    base = {r["label"]: r for r in rows("base/base.csv")}
-    b1, b2 = base["Baseline: firm, no generation"], base["Flexible, no generation"]
-    g1, g2 = base["Firm + generation"], base["Flexible + generation"]
-    be = {int(r["firm_year"]): f(r["breakeven_h"]) for r in rows("breakeven/breakeven.csv")}
-    k1y = {int(r["firm_year"]): f(r["K1_npv"]) for r in rows("breakeven/breakeven.csv")}
-    curve = sorted((f(r["curtail_h"]), f(r["K2_npv"])) for r in rows("breakeven/flexible_curve.csv"))
-    k2_0 = curve[0][1]
-    bk = sorted(rows("generation/backup_by_curtailment.csv"), key=lambda r: f(r["curtail_h"]))
-    bkat = lambda H: min(bk, key=lambda r: abs(f(r["curtail_h"]) - H))
-    first = rows("generation/backup_first_build.csv")[0]
-    br = {int(r["firm_year"]): r for r in rows("generation/bridge_by_firm_year.csv")}
-    vss = rows("uncertainty/vss_evpi.csv")[0]
-    sens = rows("sensitivity/sensitivity.csv")
-    sbe = {(r["group"], r["case"], int(r["firm_year"])): f(r["breakeven_h"]) for r in rows("sensitivity/breakeven_by_case.csv")}
-    S = lambda g, c, lab: next(r for r in sens if r["group"] == g and r["case"] == c and r["label"] == lab)
+def data():
+    D = {}
+    D["base"] = {r["label"]: r for r in rows("base/base.csv")}
+    D["builds"] = rows("base/builds.csv")
+    D["curve"] = {g: sorted((r for r in rows("sensitivity/curtailment_curve.csv") if tf(r["generation"]) == g),
+                            key=lambda r: f(r["curtail_h"])) for g in (False, True)}
+    D["cross"] = {tf(r["generation"]): r for r in rows("sensitivity/curtailment_crossing.csv")}
+    D["urgent"] = rows("sensitivity/urgent_share.csv")
+    return D
 
-    wait_cost = f(b2["npv"]) - f(b1["npv"])
-    curt_cost = k2_0 - f(b2["npv"])
-    slope = (curve[0][1] - min(curve, key=lambda p: abs(p[0] - 2000))[1]) / min(curve, key=lambda p: abs(p[0] - 2000))[0]
-    fc_cf = 100 * f(g1["gen_F_GWh_yr"]) / (f(g1["G_F"]) * 8.76)
-    gap_nogen = f(b2["npv"]) - f(b1["npv"])
-    gap_gen = f(g2["npv"]) - f(g1["npv"])
+
+def U(D, share, label):
+    return next(r for r in D["urgent"] if abs(f(r["urgent_share"]) - share) < 1e-9 and r["label"] == label)
+
+
+# ---------------------------------------------------------------------------------------------- 6.1
+def no_gen(D, figs):
+    b = D["base"]
+    k1, k2 = b["Firm, no generation"], b["Flexible, no generation"]
+    k2_0 = D["curve"][False][0]
     x = []
-    x.append(X.H1("7. Results"))
-    x.append(X.P("We report the five steps of the experimental design in order. All values are expected NPVs over the "
-                 "15-year horizon unless stated, and every number below is taken from the result files in the project "
-                 "repository (outputs/)."))
-
-    # ---------------------------------------------------------------- 7.1
-    x.append(X.H2("7.1. Step 1: what waiting costs"))
-    x.append(X.P(
-        f"If the hyperscaler can only wait for firm service, the campus earns nothing until the grid connection arrives at the "
-        f"start of year 5. Its expected NPV is {bn(b1['npv'])}: {bn(b1['npv_S1'])} if demand comes in as expected and "
-        f"{bn(b1['npv_S3'])} if it disappoints. Four years without power cost the campus "
-        f"{f(b1['arrived_mGPUh_yr']) - f(b1['served_mGPUh_yr']):,.0f} million GPU-hours of work a year on average over "
-        f"the horizon, and the work that arrives in those years is dropped, which also incurs {m(b1['drop_penalty'])} of "
-        f"penalties for breached service commitments. Compared with the flexible offer in Step 2, waiting costs "
-        f"{bn(wait_cost)}, almost half of what the campus is worth when it can be powered straight away."))
-
-    # ---------------------------------------------------------------- 7.2
-    x.append(X.H2("7.2. Step 2: firm versus flexible service, without generation"))
-    x.append(X.P(
-        f"With no on-site generation, the flexible offer is worth {bn(b2['npv'])} ({bn(b2['npv_S3'])} in the low-demand "
-        f"scenario), almost twice the firm offer. The {h(144.5)} curtailed hours a year cost only {m(curt_cost)} against an "
-        f"uncurtailed connection: in curtailed hours the campus defers batch work to later hours, and only urgent work "
-        f"that arrives in those hours is lost ({f(b2['dropped_mGPUh_yr']):.1f} million GPU-hours a year, about "
-        f"{100 * f(b2['dropped_mGPUh_yr']) / f(b2['arrived_mGPUh_yr']):.1f}% of arrivals). Each additional curtailed hour "
-        f"a year costs about {m(slope)} (Figure 1)."))
-    x.append(X.image(*figs["fig1_values.png"][:1], 101, figs["fig1_values.png"][1], 6.3))
-    x.append(X.caption("Figure 1.", "Expected NPV of each offer against curtailed hours per year under the flexible offer, "
-                       "with and without on-site generation. The firm offer connects at the start of year 5. Data: "
-                       "outputs/breakeven/flexible_curve.csv, outputs/generation/backup_by_curtailment.csv, outputs/base/base.csv.",
-                       keep_next=False))
-    x.append(X.P(
-        f"Figure 2 shows the break-even curve. For each year in which the firm connection could arrive, it gives the number "
-        f"of curtailed hours a year at which the two offers are worth the same. With firm service in year 5, flexible service "
-        f"stays ahead until it is curtailed {h(be[5])} hours a year, half of all hours. Even if firm service arrived in "
-        f"year 2, the flexible offer would win until {h(be[2])} hours. Only a firm connection in year 1 changes the answer: "
-        f"it is worth more than the flexible offer once curtailment exceeds {h(be[1])} hours a year, so at the base case of "
-        f"144 hours a year-1 firm connection would be preferred ({bn(k1y[1])} against {bn(b2['npv'])}). A head start of "
-        f"one year on the grid is therefore worth more than a thousand curtailed hours a year."))
-    x.append(X.image(*figs["fig2_breakeven.png"][:1], 102, figs["fig2_breakeven.png"][1], 6.3))
-    x.append(X.caption("Figure 2.", "Break-even curve: curtailed hours a year at which the firm and flexible offers (without "
-                       "generation) have the same expected NPV, by the year the firm connection arrives, for the base case "
-                       "and for urgent shares of 40–80%. Data: outputs/breakeven/breakeven.csv, "
-                       "outputs/sensitivity/breakeven_by_case.csv.", keep_next=False))
-
-    # ---------------------------------------------------------------- 7.3
-    x.append(X.H2("7.3. Step 3: adding on-site generation"))
-    x.append(X.P(
-        f"Table 2 adds on-site generation, with the model choosing the technology, capacity and start year. Under the firm "
-        f"offer, the model builds {plant_desc(g1)} straight away, raising the NPV to {bn(g1['npv'])}. Fuel cells win because "
-        f"they are the only technology that can run in year 1; engines and simple-cycle turbines arrive a year later and "
-        f"the combined-cycle plant only with the grid. Once built, the fuel cells keep running after the grid connection "
-        f"arrives, because at about USD 25 per MWh they are cheaper than the average grid price of USD 33 per MWh: over "
-        f"the horizon they run at a {fc_cf:.0f}% capacity factor, so the bridge becomes permanent behind-the-meter supply. "
-        f"Under the flexible offer, the model builds {plant_desc(g2)} as backup for curtailed hours, adding "
-        f"{m(f(g2['npv']) - f(b2['npv']))} and lifting the NPV to {bn(g2['npv'])}. Simple-cycle turbines win as backup "
-        f"because they have the lowest capital cost, which matters most for a plant that runs only about "
-        f"{f(g2['gen_S_GWh_yr']) * 1000 / f(g2['G_S']):,.0f} full-load hours a year: in curtailed hours, and in other "
-        f"hours when the grid price is above its running cost."))
-    x.append(X.P(
-        f"Generation does not change which offer is preferred, but it narrows the gap: from {bn(gap_nogen)} without "
-        f"generation to {bn(gap_gen)} with it. Even the firm offer with bridge power ({bn(g1['npv'])}) is worth less than "
-        f"the flexible offer with no generation at all ({bn(b2['npv'])})."))
-    x.append(X.caption("Table 2.", "Steps 1–3: grid offer, on-site generation built, and outcomes. Work is in millions of "
-                       "GPU-hours a year, averaged over the 15 years and the demand scenarios. Data: outputs/base/base.csv."))
+    x.append(X.Pd(
+        f"Without on-site generation, the flexible contract is worth almost twice as much as the firm contract: an "
+        f"expected NPV of {bn(k2['npv'])} against {bn(k1['npv'])}, a difference of {bn(f(k2['npv']) - f(k1['npv']))} "
+        f"(Table 1). Under the firm contract the campus has no power until the grid connection arrives at the start of "
+        f"year 5, so it earns nothing for four years. All the work that arrives in those years is dropped: "
+        f"{f(k1['dropped_mGPUh_yr']):.0f} million GPU-hours a year on average over the horizon, "
+        f"{100 * f(k1['dropped_mGPUh_yr']) / f(k1['arrived_mGPUh_yr']):.0f}% of all arrivals, which also costs "
+        f"{bn(k1['drop_penalty'])} in dropped-work penalties."))
+    x.append(X.Pd(
+        f"The flexible contract's {h(144.5)} curtailed hours a year cost little. Compared with an uncurtailed connection "
+        f"from year 1 (worth {bn(k2_0['npv'])}), they reduce the NPV by {m(f(k2_0['npv']) - f(k2['npv']))}. In curtailed "
+        f"hours the campus moves deferrable work to later hours, so only urgent work that arrives in those hours is "
+        f"lost: {f(k2['dropped_mGPUh_yr']):.1f} million GPU-hours a year, about "
+        f"{100 * f(k2['dropped_mGPUh_yr']) / f(k2['arrived_mGPUh_yr']):.1f}% of arrivals. The ranking holds in every "
+        f"demand scenario. In the low-demand scenario, both contracts are worth about half as much as when demand "
+        f"comes in as expected."))
+    x.append(X.caption_d("Table 1.", "Experiment 1: expected NPV by contract without on-site generation, NPV in each "
+                         "demand scenario (low demand = the disappointing-demand scenario), and work served and dropped (millions of GPU-hours a year, averaged over "
+                         "the 15 years and the scenarios). Data: outputs/base/base.csv."))
     tab = []
-    for lab, r in (("Step 1: firm, no generation", b1), ("Step 2: flexible, no generation", b2),
-                   ("Step 3: firm + generation", g1), ("Step 3: flexible + generation", g2)):
-        tab.append([lab, plant_desc(r).replace(" and ", " + "), r["first_revenue_year"], bnn(r["npv"]), bnn(r["npv_S3"]),
-                    f"{f(r['served_mGPUh_yr']):.0f}", f"{f(r['deferred_mGPUh_yr']):.0f}", f"{f(r['dropped_mGPUh_yr']):.1f}"])
-    x.append(X.table(["Run", "Generation built", "First revenue year", "E[NPV] USD bn", "Low-demand NPV",
-                      "Served", "Deferred", "Dropped"], tab, [2050, 2350, 800, 800, 900, 800, 800, 860]))
-
-    # ---------------------------------------------------------------- 7.4
-    x.append(X.H2("7.4. Step 4: when generation starts to pay"))
-    x.append(X.P(
-        f"Because backup is built in the base case, we look for the threshold from below. With no curtailment the model "
-        f"builds nothing; backup first pays between {h(first['h_no_build'])} and {h(first['h_first_build'])} curtailed hours "
-        f"a year, when the model builds {plant_desc(first)}. Capacity then rises quickly with curtailment, to "
-        f"{f(bkat(144)['G_total']):.0f} MW at 144 hours and {f(bkat(1000)['G_total']):.0f} MW at 1,000 hours, where backup is "
-        f"worth {m(bkat(1000)['value_of_generation'])} (Figure 3, left). Simple-cycle turbines remain the choice up to "
-        f"about 1,500 hours a year; at {h(bkat(2000)['curtail_h'])} hours the model switches part of the backup to "
-        f"{f(bkat(2000)['G_F']):.0f} MW of fuel cells, which are dearer to build but cheaper to run, because the plant now "
-        f"runs often enough for fuel costs to matter."))
-    x.append(X.P(
-        f"Bridge power pays from the shortest wait we tested. With the firm connection in year 2, the model already builds "
-        f"{f(br[2]['G_F']):.0f} MW of fuel cells, worth {m(br[2]['value_of_generation'])}; with the connection in year 5 the "
-        f"same plant is worth {bn(br[5]['value_of_generation'])}, and in year 8 {bn(br[8]['value_of_generation'])} "
-        f"(Figure 3, right). The technology does not change as the wait grows, because fuel cells are the only plant that "
-        f"can cover year 1, and after that they are cheap enough to keep running; from a four-year wait the model adds "
-        f"about {f(br[4]['G_S']):.0f} MW of simple-cycle turbines to cover peaks. With bridge power the firm offer's NPV "
-        f"hardly depends on the connection date ({bn(br[2]['npv'])} with the grid in year 2, {bn(br[8]['npv'])} in "
-        f"year 8)."))
-    x.append(X.image(*figs["fig3_generation.png"][:1], 103, figs["fig3_generation.png"][1], 6.3))
-    x.append(X.caption("Figure 3.", "On-site capacity chosen by the model. Left: flexible offer, by curtailed hours a year "
-                       "(backup). Right: firm offer, by the year the connection arrives (bridge). Data: "
-                       "outputs/generation/backup_by_curtailment.csv, outputs/generation/bridge_by_firm_year.csv.",
-                       keep_next=False))
-
-    # ---------------------------------------------------------------- 7.5
-    x.append(X.H2("7.5. Step 5: demand uncertainty"))
-    x.append(X.P(
-        f"Demand uncertainty changes the size of the decision but not the decision. With perfect information the "
-        f"hyperscaler would choose the flexible offer in every scenario, building {f(vss['ws_G_S1']):.0f} MW of backup if "
-        f"demand comes in as expected, {f(vss['ws_G_S2']):.0f} MW if it is weaker and {f(vss['ws_G_S3']):.0f} MW if it "
-        f"disappoints. The stochastic solution builds {f(vss['rp_G']):.0f} MW, and the plan made for average demand "
-        f"builds {f(vss['ev_G']):.0f} MW. Planning for average demand loses only {m(vss['vss'])} (the value of the "
-        f"stochastic solution), and knowing demand in advance would be worth {m(vss['evpi'])} (the expected value of "
-        f"perfect information), both less than 0.1% of the campus's value. In the low-demand scenario every option is "
-        f"worth about half as much as when demand is as expected (Table 2), but the ranking does not change."))
-
-    # ---------------------------------------------------------------- 7.6
-    x.append(X.H2("7.6. Sensitivity analysis"))
-    us = ["40%", "50%", "60% (base)", "70%", "80%"]
-    x.append(X.P(
-        f"A higher share of urgent work makes curtailment more costly, as expected. Raising the urgent share from 40% to "
-        f"80% lowers the break-even curtailment against a year-5 firm connection from "
-        f"{h(sbe[('Urgent share', '40%', 5)])} to {h(sbe[('Urgent share', '80%', 5)])} hours a year (Figure 2) and raises "
-        f"the backup the model builds from {f(S('Urgent share', '40%', 'Flexible + generation')['G_total']):.0f} to "
-        f"{f(S('Urgent share', '80%', 'Flexible + generation')['G_total']):.0f} MW. The flexible offer with backup stays "
-        f"the best option at every share (Table 3)."))
-    x.append(X.P(
-        f"Our weakest assumption is the compute margin. Lowering it by half halves every option's value, and raising it by "
-        f"half raises every option's value by half, so the ranking does not depend on how profitable compute turns out to "
-        f"be. The break-even curtailment against a year-5 connection barely moves "
-        f"({h(sbe[('Compute margin', '-50%', 5)])} and {h(sbe[('Compute margin', '+50%', 5)])} hours), because both offers "
-        f"earn the same margin; what moves is the value of each hour. With a lower margin the bridge mix shifts towards "
-        f"simple-cycle turbines ({plant_desc(S('Compute margin', '-50%', 'Firm + generation'))}). Wear costs matter little: "
-        f"removing them adds {f(S('Wear cost', 'none', 'Flexible + generation')['G_total']) - f(g2['G_total']):.0f} MW of "
-        f"backup and tripling them changes the NPV by less than "
-        f"{m(abs(f(g2['npv']) - f(S('Wear cost', 'x3', 'Flexible + generation')['npv'])) + 1e6)}, because a backup plant "
-        f"that runs only in curtailed hours starts rarely."))
-    x.append(X.caption("Table 3.", "Sensitivity analysis: expected NPV (USD billion) of each run, backup capacity built under "
-                       "the flexible offer, and break-even curtailed hours against a year-5 firm connection. Data: "
-                       "outputs/sensitivity/sensitivity.csv, outputs/sensitivity/breakeven_by_case.csv."))
-    cases = [("Urgent share", c) for c in us] + [("Compute margin", "-50%"), ("Compute margin", "+50%"),
-                                                   ("Wear cost", "none"), ("Wear cost", "x3")]
-    tab = []
-    for g, c in cases:
-        get = lambda lab: S(g, c, lab)
-        bev = sbe.get((g, c, 5))
-        tab.append([f"{g}: {c}", bnn(get("Firm, no generation")["npv"]), bnn(get("Flexible, no generation")["npv"]),
-                    bnn(get("Firm + generation")["npv"]), bnn(get("Flexible + generation")["npv"]),
-                    f"{f(get('Flexible + generation')['G_total']):.0f}", h(bev) if bev is not None else "—"])
-    x.append(X.table(["Case", "Firm, no gen.", "Flexible, no gen.", "Firm + gen.", "Flexible + gen.",
-                      "Backup MW", "Break-even h/yr"], tab, [2600, 1000, 1100, 1000, 1100, 1000, 1200]))
-    x.append(X.P(
-        f"**Summary.** Speed to power is worth about {bn(wait_cost, 0)} to this campus. A flexible connection captures "
-        f"nearly all of it, and stays the better offer unless the firm connection arrives within a year or curtailment "
-        f"exceeds about {h(be[5])} hours a year. On-site generation adds value under both offers: as backup from about "
-        f"{h(first['h_first_build'])} curtailed hours a year, and as a bridge for any wait, where fuel cells are the only "
-        f"technology fast enough. Neither demand uncertainty, the share of urgent work, nor the compute margin changes "
-        f"this ranking."))
+    for lab, r, conn in (("Firm", k1, "Year 5"), ("Flexible", k2, "Year 1")):
+        tab.append([lab, conn, bnn(r["npv"]), bnn(r["npv_S1"]), bnn(r["npv_S2"]), bnn(r["npv_S3"]),
+                    f"{f(r['served_mGPUh_yr']):.0f}", f"{f(r['dropped_mGPUh_yr']):.1f}"])
+    x.append(X.table_d(["Contract", "Grid from", "Expected NPV (USD bn)", "Demand as expected", "Weaker demand",
+                        "Low demand", "Work served", "Work dropped"], tab,
+                       [1100, 1000, 1350, 1250, 1150, 1100, 1050, 1100]))
     return "".join(x)
+
+
+# ---------------------------------------------------------------------------------------------- 6.2
+def gen(D, figs):
+    b = D["base"]
+    k1, k2 = b["Firm, no generation"], b["Flexible, no generation"]
+    g1, g2 = b["Firm + generation"], b["Flexible + generation"]
+    fc_cf = 100 * f(g1["gen_F_GWh_yr"]) / (mw(g1, "F") * 8.76)
+    s_flh = f(g2["gen_S_GWh_yr"]) * 1000 / mw(g2, "S")
+    x = []
+    x.append(X.Pd(
+        f"When on-site generation is allowed, the model builds plant under both contracts (Table 2, Figure 1). Under "
+        f"the firm contract, it builds {plant_desc(g1)}, raising the NPV by {bn(f(g1['npv']) - f(k1['npv']))} to "
+        f"{bn(g1['npv'])}. Fuel cells are chosen because they are the only technology that can be in service in "
+        f"year 1. They are expensive to build but cheapest to run (USD {CF['F']:.0f} per MWh), so they keep running "
+        f"after the grid connection arrives whenever the grid price is higher. Over the horizon they run at a "
+        f"{fc_cf:.0f}% capacity factor. The simple-cycle turbines come into service in year 2 and cover the hours of "
+        f"highest load before the connection."))
+    x.append(X.Pd(
+        f"Under the flexible contract, the model builds {plant_desc(g2)} as backup for curtailed hours, adding "
+        f"{m(f(g2['npv']) - f(k2['npv']))} and lifting the NPV to {bn(g2['npv'])}. Simple-cycle turbines have the "
+        f"lowest capital cost of the five technologies, which matters most for plant that runs only about "
+        f"{s_flh:,.0f} full-load hours a year: in curtailed hours, and in other hours when the grid price is above its "
+        f"running cost. The model never chooses reciprocating engines, aeroderivative turbines or combined cycle. "
+        f"Although construction could start in any year, every plant the model builds starts in year 1. Starting later "
+        f"shortens the plant's service life within the horizon without reducing its cost by enough."))
+    x.append(X.Pd(
+        f"Generation narrows the gap between the contracts but does not change the ranking. The flexible contract's lead "
+        f"falls from {bn(f(k2['npv']) - f(k1['npv']))} without generation to {bn(f(g2['npv']) - f(g1['npv']))} with "
+        f"it. Even with bridge power, the firm contract ({bn(g1['npv'])}) is worth less than the flexible contract "
+        f"without any generation ({bn(k2['npv'])})."))
+    x.append(X.image(figs["fig1_base.png"][0], 201, figs["fig1_base.png"][1], 6.0))
+    x.append(X.caption_d("Figure 1.", "Expected NPV of each contract with and without on-site generation (Experiments 1 "
+                         "and 2). Data: outputs/base/base.csv.", keep_next=False))
+    x.append(X.caption_d("Table 2.", "Experiment 2: optimal on-site generation for each contract. Output is the "
+                         "average annual generation over the 15 years, expected over the demand scenarios. Data: "
+                         "outputs/base/builds.csv, outputs/base/base.csv."))
+    tab = []
+    for lab, r, key in (("Firm", g1, "Firm + generation"), ("Flexible", g2, "Flexible + generation")):
+        bl = [bb for bb in D["builds"] if bb["label"] == key]
+        first = True
+        for bb in bl:
+            i = bb["tech"]
+            tab.append([lab if first else "", TECH_CAP[i], f"{f(bb['MW']):.0f}", bb["start_year"], bb["in_service"],
+                        f"{f(r['gen_' + i + '_GWh_yr']):,.0f}",
+                        bnn(r["npv"]) if first else "", bnn(f(r["npv"]) - f(b[key.split(' +')[0] + ', no generation']['npv'])) if first else ""])
+            first = False
+    x.append(X.table_d(["Contract", "Technology", "Capacity (MW)", "Start year", "In service from",
+                        "Output (GWh/yr)", "Expected NPV (USD bn)", "Value of generation (USD bn)"], tab,
+                       [1000, 2450, 950, 800, 950, 1000, 1100, 1250], left_cols=2))
+    return "".join(x)
+
+
+# ---------------------------------------------------------------------------------------------- 6.3
+def sens(D, figs):
+    c0, c1 = D["curve"][False], D["curve"][True]
+    cr = D["cross"]
+    last0, last1 = c0[-1], c1[-1]
+    at = lambda c, H: min(c, key=lambda r: abs(f(r["curtail_h"]) - H))
+    slope0 = (f(c0[0]["npv"]) - f(last0["npv"])) / f(last0["curtail_h"])
+    slope1 = (f(c1[0]["npv"]) - f(last1["npv"])) / f(last1["curtail_h"])
+    peakG = max(c1, key=lambda r: f(r["G_total"]))
+
+    def cross_txt(g):
+        v = f(cr[g]["crossing_h"])
+        return None if v == float("inf") else v
+
+    x = []
+    if cross_txt(False) is None and cross_txt(True) is None:
+        cross_sentence = (f"Within the range tested, the flexible contract never falls to the value of the firm "
+                          f"contract, with or without generation. At {h(last0['curtail_h'])} curtailed hours a year it "
+                          f"is still worth {bn(f(last0['npv']) - f(cr[False]['firm_npv']))} more than the firm contract "
+                          f"without generation, and {bn(f(last1['npv']) - f(cr[True]['firm_npv']))} more with "
+                          f"generation.")
+    else:
+        parts = []
+        for g, lab in ((False, "without generation"), (True, "with generation")):
+            v = cross_txt(g)
+            parts.append(f"{lab} at {h(v)} hours a year" if v is not None else f"{lab} not within the range tested")
+        cross_sentence = "The flexible contract falls to the firm contract's value " + "; ".join(parts) + "."
+    fg = f(cr[True]["firm_npv"])
+    xc = None
+    for r0, r1 in zip(c0[:-1], c0[1:]):
+        if f(r0["npv"]) >= fg > f(r1["npv"]):
+            xc = f(r0["curtail_h"]) + (f(r0["npv"]) - fg) / (f(r0["npv"]) - f(r1["npv"])) * (f(r1["curtail_h"]) - f(r0["curtail_h"]))
+    mixed = (f" Comparing across the two cases, the flexible contract without generation falls below the firm "
+             f"contract with bridge generation ({bn(fg)}) at about {h(xc)} curtailed hours a year. Beyond that point, a "
+             f"hyperscaler that will not build plant should prefer a firm contract with bridge power, if it can build "
+             f"that plant.") if xc else ""
+    x.append(X.Pd(
+        f"Figure 2 shows how the flexible contract's NPV changes as its curtailed hours rise from 0 to 25% of the year. "
+        f"Without generation, the NPV falls almost linearly from {bn(c0[0]['npv'])} to {bn(last0['npv'])} at "
+        f"{h(last0['curtail_h'])} hours, about {m1(slope0)} for each additional curtailed hour a year. With "
+        f"generation, backup covers most curtailed hours, so the NPV falls only to {bn(last1['npv'])}, about "
+        f"{m1(slope1)} per hour. {cross_sentence}{mixed} Backup capacity rises with curtailment, from "
+        f"{f(at(c1, 144)['G_total']):.0f} MW at 144 hours to {f(peakG['G_total']):.0f} MW at {h(peakG['curtail_h'])} "
+        f"hours. At {h(last1['curtail_h'])} hours the model replaces some simple-cycle capacity with "
+        f"{mw(last1, 'F'):.0f} MW of fuel cells ({plant_desc(last1)}). The plant now runs often enough for the fuel "
+        f"cells' lower running cost to outweigh their higher capital cost (Figure 4)."))
+    x.append(X.image(figs["fig2_curtailment.png"][0], 202, figs["fig2_curtailment.png"][1], 6.0))
+    x.append(X.caption_d("Figure 2.", "Expected NPV of the flexible contract against its curtailed hours per year, with "
+                         "and without on-site generation. Horizontal lines show the firm contract. Data: "
+                         "outputs/sensitivity/curtailment_curve.csv, outputs/sensitivity/curtailment_crossing.csv.",
+                         keep_next=False))
+
+    u = lambda s, lab: f(U(D, s, lab)["npv"])
+    gap0 = [u(s, "Flexible, no generation") - u(s, "Firm, no generation") for s in (0.0, 1.0)]
+    gap1 = [u(s, "Flexible + generation") - u(s, "Firm + generation") for s in (0.0, 1.0)]
+    f0, f1 = U(D, 0.0, "Flexible, no generation"), U(D, 1.0, "Flexible, no generation")
+    b0, b10, b1 = U(D, 0.0, "Flexible + generation"), U(D, 0.1, "Flexible + generation"), U(D, 1.0, "Flexible + generation")
+    fg1 = U(D, 1.0, "Firm + generation")
+    x.append(X.Pd(
+        f"Figure 3 and Table 3 vary the urgent share of work from 0% to 100%. Every NPV rises with the urgent share "
+        f"because urgent work earns more per GPU-hour (USD 5.00 against USD 3.50), so the comparison that matters is "
+        f"between the contracts. Without generation, the flexible contract's lead over the firm contract grows from "
+        f"{bn(gap0[0])} at 0% urgent work to {bn(gap0[1])} at 100%. The firm contract loses four years of work at "
+        f"any share, and that work is worth more when more of it is urgent. A higher urgent share also makes "
+        f"curtailment more costly, as expected: under the flexible contract, dropped work rises from "
+        f"{f(f0['dropped_mGPUh_yr']):.1f} to {f(f1['dropped_mGPUh_yr']):.1f} million GPU-hours a year, because "
+        f"urgent work cannot be moved out of curtailed hours. This raises the flexible contract's need for backup. "
+        f"With no urgent work the model builds {plant_desc(b0)}, since all work can wait. Backup capacity then rises by "
+        f"about {f(b10['G_total']):.0f} MW for every 10 points of urgent share, to {f(b1['G_total']):.0f} MW at 100%. "
+        f"Under the firm contract the bridge plant hardly changes: the same {mw(fg1, 'F'):.0f} MW of fuel cells at "
+        f"every share, with simple-cycle capacity rising from {mw(U(D, 0.0, 'Firm + generation'), 'S'):.0f} MW to "
+        f"{mw(fg1, 'S'):.0f} MW (Figure 4). With generation, the flexible contract's lead ranges from "
+        f"{bn(min(gap1))} to {bn(max(gap1))}. At every urgent share, with or without generation, the flexible "
+        f"contract remains the better choice."))
+    x.append(X.image(figs["fig3_urgent.png"][0], 203, figs["fig3_urgent.png"][1], 6.0))
+    x.append(X.caption_d("Figure 3.", "Expected NPV of each contract against the urgent share of work, with and without "
+                         "on-site generation (base case 60%). Data: outputs/sensitivity/urgent_share.csv.", keep_next=False))
+    x.append(X.caption_d("Table 3.", "Experiment 3: expected NPV (USD billion) by urgent share of work, and on-site "
+                         "capacity built under each contract. Data: outputs/sensitivity/urgent_share.csv."))
+    tab = []
+    for s in [i / 10 for i in range(11)]:
+        a, bb_, c, dd = (U(D, s, l) for l in ("Firm, no generation", "Flexible, no generation", "Firm + generation",
+                                               "Flexible + generation"))
+        tab.append([f"{100 * s:.0f}%" + (" (base)" if abs(s - 0.6) < 1e-9 else ""), bnn(a["npv"]), bnn(bb_["npv"]),
+                    bnn(c["npv"]), bnn(dd["npv"]), f"{f(c['G_total']):.0f}", f"{f(dd['G_total']):.0f}"])
+    x.append(X.table_d(["Urgent share", "Firm, no gen.", "Flexible, no gen.", "Firm + gen.", "Flexible + gen.",
+                        "Firm: plant (MW)", "Flexible: plant (MW)"], tab, [1300, 1250, 1300, 1250, 1350, 1250, 1350]))
+    x.append(X.image(figs["fig4_generation.png"][0], 204, figs["fig4_generation.png"][1], 6.3))
+    x.append(X.caption_d("Figure 4.", "On-site capacity built by the model across Experiment 3. Left: flexible contract by "
+                         "curtailed hours. Centre and right: each contract by urgent share. Data: "
+                         "outputs/sensitivity/curtailment_curve.csv, outputs/sensitivity/urgent_share.csv.", keep_next=False))
+    return "".join(x)
+
+
+def section_xml(key, figs):
+    D = data()
+    return {"no_gen": no_gen, "gen": gen, "sens": sens}[key](D, figs)

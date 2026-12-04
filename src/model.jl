@@ -1,26 +1,23 @@
 """Two-stage stochastic model of how a hyperscaler should secure power for an AI campus
-(the formulation in the final report, Section 4).
+(the formulation in final-project.docx, Section 4).
 
-Stage 1 (one run per grid offer k ∈ {K1 firm, K2 flexible}): onsite capacity G[i, s] (MW) of
-technology i ∈ {E reciprocating engines, A aeroderivative turbines, S industrial simple-cycle
-turbines, F solid oxide fuel cells, C combined cycle} whose construction starts in year s ∈ S.
-Capacity is commissioned in year s + L_i and paid for (annualised capex + fixed O&M) from then to
-the end of the horizon. The plant's role is not fixed: it runs in any hour once commissioned.
+Stage 1 (one run per grid offer k ∈ {K1 firm, K2 flexible}, keeping the more profitable): capacity
+G[i, s] (MW) of technology i ∈ {E reciprocating engines, A aeroderivative turbines, S industrial
+simple-cycle turbines, F solid oxide fuel cells, C combined cycle} whose construction starts in year
+s ∈ {1, …, 15}. It is in service from year s + L_i. Γ_(i,s) = δ_s K_i + f_i Σ_{y ≥ s+L_i} δ_y: capital
+paid at construction start, fixed O&M from commissioning. Site limit on capacity in service.
 
-Stage 2 (each scenario ω, year y, hour t): work processed x, dropped u and overdue o per class;
-onsite output g, grid imports q, hour-to-hour output increases r⁺ and decreases r⁻ (wear cost and
-ramp limits); idle GPUs switched off s.
+Stage 2 (each scenario ω, year y, representative-week hour t): work processed x, dropped u and
+overdue o per class; powered-on GPUs n; on-site output g, online capacity m, start-ups σ, ramping
+d⁺/d⁻ (linear relaxation of unit commitment, blocks cyclic); grid imports q.
 
-Implementation notes (exact unless flagged):
-  * S (construction start years) = {1, y_k}: build now, or when the grid connection arrives.
-    Between those dates every year has the same data, so starting in another year is never
-    better (per-year value and cost of a plant are constant within each period).
-  * Years with the same operating problem (grid connected or not, which (i, s) plants are
-    commissioned, θ_ω,y) are solved once and weighted by their summed discount factors.
-  * GPUs: whenever the campus has grid supply, the whole fleet is on and idle GPUs draw e0.
-    In hours with no grid supply (before connection, or curtailed), idle GPUs can be switched
-    off (s), so only the GPUs actually running draw power.
-  * Fixed grid charge F_k is charged in every year of the horizon (the report's convention).
+Implementation notes (all exact):
+  * Years with the same operating problem (grid connected or not, which (i, s) plants are in
+    service, θ_ω,y) are solved once and weighted by their summed discount factors.
+  * m and σ are only created for technologies with a start-up cost (with c^S = 0, m = g is
+    optimal and the minimum-load constraint never binds); d⁺/d⁻ only where the ramp limit < 1 or
+    the ramping cost > 0 (otherwise C10–C11 cannot bind, since |g_t − g_{t−1}| ≤ α G^avail).
+  * Start years s with s + L_i > 15 are dropped (such plant never enters service).
 """
 
 using CSV, DataFrames, Gurobi, JuMP
@@ -68,7 +65,9 @@ Base.@kwdef mutable struct CaseData
     life::Dict{String,Int}
     alpha::Dict{Tuple{String,Int},Float64}
     R::Dict{String,Float64}          # ramp limit, share of capacity per hour (1 = none)
-    wear::Dict{String,Float64}       # USD per MW ramped
+    mu::Dict{String,Float64}         # minimum stable load, share of online capacity
+    cS::Dict{String,Float64}         # start-up cost, USD per MW started
+    cR::Dict{String,Float64}         # ramping cost, USD per MW ramped
     ycon::Dict{String,Int}
     P::Dict{String,Float64}
     F::Dict{String,Float64}
@@ -81,7 +80,7 @@ a(d::CaseData, k, y) = y >= d.ycon[k] ? 1.0 : 0.0
 "Share of offer k's import limit available in (y, t)."
 gridshare(d::CaseData, k, y, t) = a(d, k, y) * (1 - get(d.mask, (k, t), 0.0))
 "Present cost Γ_(i,s) of 1 MW of technology i whose construction starts in year s."
-Gamma(d::CaseData, i, s) = (crf(d.wacc, d.life[i]) * d.capex[i] + d.fom[i]) * sum(d.delta[y] for y in d.Y if y >= s + d.L[i]; init = 0.0)
+Gamma(d::CaseData, i, s) = d.delta[s] * d.capex[i] + d.fom[i] * sum(d.delta[y] for y in d.Y if y >= s + d.L[i]; init = 0.0)
 
 function recompute_cumA!(d::CaseData)
     for j in d.J, w in d.W
@@ -152,7 +151,7 @@ function load_case(datadir = joinpath(ROOT, "data"))
         L = Dict(String(r.i) => Int(r.lead_yr) for r in eachrow(tech)),
         life = Dict(String(r.i) => Int(r.life_yr) for r in eachrow(tech)),
         alpha = Dict((String(r.i), t) => (hot[t] ? Float64(r.alpha_hot) : Float64(r.alpha_normal)) for r in eachrow(tech) for t in T),
-        R = col(:ramp), wear = col(:wear_per_MW),
+        R = col(:ramp), mu = col(:min_load), cS = col(:startup_per_MW), cR = col(:ramp_cost_per_MW),
         ycon = Dict(String(r.k) => Int(r.ycon) for r in eachrow(off)),
         P = Dict(String(r.k) => Float64(r.P) for r in eachrow(off)),
         F = Dict(String(r.k) => Float64(r.F) for r in eachrow(off)),
@@ -161,8 +160,8 @@ function load_case(datadir = joinpath(ROOT, "data"))
     return recompute_cumA!(d)
 end
 
-"Construction start years: build now, or when the grid connection arrives (if it can still commission)."
-starts(d::CaseData, k, i) = [s for s in sort(unique([1, d.ycon[k]])) if s + d.L[i] <= maximum(d.Y)]
+"Construction start years: any year from which the plant can still enter service within the horizon."
+starts(d::CaseData, k, i) = [s for s in d.Y if s + d.L[i] <= maximum(d.Y)]
 
 """Group years with identical operating problems: (rep year, years, Σδ)."""
 function year_groups(d::CaseData, k, IS; W = d.W, theta = (w, y) -> d.theta[w, y], aggregate = true)
@@ -178,95 +177,102 @@ end
 """
 Build the extensive form for grid offer `k`. Keywords:
   techs           technologies that may be built (default all; String[] = no onsite generation)
-  fix_G           Dict((i, s) => MW) to fix stage-1 capacity (EEV evaluation)
+  fix_G           Dict((i, s) => MW) to fix stage-1 capacity
   scenarios       subset of Ω (probabilities renormalised)
-  theta_override  Dict(w => θ) used in every year (EV problem)
 """
-function build_model(d::CaseData, k; techs = d.I, fix_G = nothing, scenarios = nothing, theta_override = nothing,
-    aggregate_years = true, silent = true)
+function build_model(d::CaseData, k; techs = d.I, fix_G = nothing, scenarios = nothing, aggregate_years = true, silent = true)
     W = scenarios === nothing ? d.W : scenarios
     pw = Dict(w => d.p[w] / sum(d.p[v] for v in W) for w in W)
-    θ(w, y) = theta_override === nothing ? d.theta[w, y] : theta_override[w]
+    θ(w, y) = d.theta[w, y]
     IS = Tuple{String,Int}[(i, s) for i in techs for s in starts(d, k, i)]
     It = String[i for i in d.I if any(is -> is[1] == i, IS)]
     YG = year_groups(d, k, IS; W, theta = θ, aggregate = aggregate_years)
     Yr = [gr[1] for gr in YG]
-    Δ = Dict(gr[1] => gr[3] for gr in YG)
     T, J = d.T, d.J
-    Iw = String[i for i in It if d.wear[i] > 0 || d.R[i] < 1]          # need r⁺, r⁻
+    Iu = String[i for i in It if d.cS[i] > 0]                          # need m (online) and σ (start-ups)
+    Ir = String[i for i in It if d.R[i] < 1 || d.cR[i] > 0]            # need d⁺, d⁻
+    nb = maximum(values(d.hour_in_block))
+    prev(t) = d.first_of_block[t] ? t + nb - 1 : t - 1                 # blocks repeat cyclically
 
     m = Model(() -> Gurobi.Optimizer(grb_env()))
     silent && set_silent(m)
     nthreads = parse(Int, get(ENV, "GRB_THREADS", "0"))
     nthreads > 0 && set_optimizer_attribute(m, "Threads", nthreads)
+    set_optimizer_attribute(m, "Method", 2)                            # barrier
+    set_optimizer_attribute(m, "Crossover", 0)
+    set_optimizer_attribute(m, "BarConvTol", 1e-9)
 
     @variable(m, G[IS] >= 0)
     @variable(m, x[J, W, Yr, T] >= 0)
     @variable(m, u[J, W, Yr, T] >= 0)
     @variable(m, o[J, W, Yr, T] >= 0)
     @variable(m, B[J, W, Yr, T] >= 0)                                  # cumulative processed + dropped
+    @variable(m, n[W, Yr, T] >= 0)                                     # powered-on GPUs
     @variable(m, g[It, W, Yr, T] >= 0)
+    @variable(m, mo[Iu, W, Yr, T] >= 0)                                # online capacity
+    @variable(m, sg[Iu, W, Yr, T] >= 0)                                # start-ups
+    @variable(m, dp[Ir, W, Yr, T] >= 0)
+    @variable(m, dm[Ir, W, Yr, T] >= 0)
     @variable(m, q[W, Yr, T] >= 0)
-    @variable(m, s_[W, Yr, T] >= 0)                                    # idle GPUs switched off
-    @variable(m, rp[Iw, W, Yr, T] >= 0)
-    @variable(m, rm[Iw, W, Yr, T] >= 0)
     if fix_G !== nothing
         for is in IS
             fix(G[is], get(fix_G, is, 0.0); force = true)
         end
     end
-    isempty(IS) || @constraint(m, sum(G[is] for is in IS) <= d.Gmax)                     # C7 site limit
-    Gav(i, y) = sum((G[(i, s)] for s in starts(d, k, i) if s + d.L[i] <= y); init = 0.0)
+    Gav(i, y) = sum((G[(i, s)] for s in starts(d, k, i) if s + d.L[i] <= y && (i, s) in IS); init = 0.0)
+    isempty(IS) || @constraint(m, sum(G[is] for is in IS) <= d.Gmax)   # site limit (binding in year 15)
 
     for w in W, y in Yr, t in T
         for j in J
-            prev = d.first_of_block[t] ? 0.0 : B[j, w, y, t-1]
-            @constraint(m, B[j, w, y, t] == prev + x[j, w, y, t] + u[j, w, y, t])
-            @constraint(m, B[j, w, y, t] <= θ(w, y) * d.cumA[j, w, t])                      # C1 arrivals
-            if d.hour_in_block[t] - d.D[j] >= 1                                             # C2 deadlines
+            pb = d.first_of_block[t] ? 0.0 : B[j, w, y, t-1]
+            @constraint(m, B[j, w, y, t] == pb + x[j, w, y, t] + u[j, w, y, t])
+            @constraint(m, B[j, w, y, t] <= θ(w, y) * d.cumA[j, w, t])                      # C1
+            if d.hour_in_block[t] - d.D[j] >= 1                                             # C2
                 @constraint(m, B[j, w, y, t] + o[j, w, y, t] >= θ(w, y) * d.cumA[j, w, t-d.D[j]])
             end
-            j in d.JU && fix(o[j, w, y, t], 0.0; force = true)                             # C3 urgent
-            d.last_of_block[t] && @constraint(m, B[j, w, y, t] == θ(w, y) * d.cumA[j, w, t]) # C4 block end
+            j in d.JU && fix(o[j, w, y, t], 0.0; force = true)                             # C3
+            d.last_of_block[t] && @constraint(m, B[j, w, y, t] == θ(w, y) * d.cumA[j, w, t]) # C4
         end
         busy = sum(x[j, w, y, t] for j in J)
-        gs = gridshare(d, k, y, t)
-        @constraint(m, busy + s_[w, y, t] <= d.C)                                          # C5 GPUs
-        gs > 0 && fix(s_[w, y, t], 0.0; force = true)                                      # fleet on when grid supplies
-        @constraint(m, d.PUE * (d.e * busy + d.e0 * (d.C - busy - s_[w, y, t])) ==          # C6 power balance
+        @constraint(m, busy <= n[w, y, t])                                                  # C5
+        @constraint(m, n[w, y, t] <= d.C)
+        @constraint(m, d.PUE * (d.e * busy + d.e0 * (n[w, y, t] - busy)) ==                # C6
             sum((g[i, w, y, t] for i in It); init = 0.0) + q[w, y, t])
         for i in It
-            @constraint(m, g[i, w, y, t] <= d.alpha[i, t] * Gav(i, y))                     # C8 availability
-            if i in Iw
-                if d.first_of_block[t]
-                    fix(rp[i, w, y, t], 0.0; force = true); fix(rm[i, w, y, t], 0.0; force = true)
-                else
-                    @constraint(m, g[i, w, y, t] - g[i, w, y, t-1] == rp[i, w, y, t] - rm[i, w, y, t])   # C9
-                    if d.R[i] < 1                                                           # C10 ramp limit
-                        @constraint(m, rp[i, w, y, t] <= d.R[i] * Gav(i, y))
-                        @constraint(m, rm[i, w, y, t] <= d.R[i] * Gav(i, y))
-                    end
-                end
+            if i in Iu
+                @constraint(m, mo[i, w, y, t] <= d.alpha[i, t] * Gav(i, y))                 # C7
+                @constraint(m, g[i, w, y, t] <= mo[i, w, y, t])                             # C8
+                @constraint(m, g[i, w, y, t] >= d.mu[i] * mo[i, w, y, t])
+                @constraint(m, sg[i, w, y, t] >= mo[i, w, y, t] - mo[i, w, y, prev(t)])     # C9
+            else
+                @constraint(m, g[i, w, y, t] <= d.alpha[i, t] * Gav(i, y))                  # C7–C8 with m = g
+            end
+            if i in Ir
+                @constraint(m, g[i, w, y, t] - g[i, w, y, prev(t)] == dp[i, w, y, t] - dm[i, w, y, t])  # C10
+                @constraint(m, dp[i, w, y, t] <= d.R[i] * Gav(i, y))                       # C11
+                @constraint(m, dm[i, w, y, t] <= d.R[i] * Gav(i, y))
             end
         end
-        @constraint(m, q[w, y, t] <= d.P[k] * gs)                                          # C11 grid
+        @constraint(m, q[w, y, t] <= d.P[k] * gridshare(d, k, y, t))                       # C12
     end
 
+    Δ = Dict(gr[1] => gr[3] for gr in YG)
     opv(w, y) = sum(d.wt[t] * (
         sum(d.r[j] * x[j, w, y, t] - d.rho[j] * o[j, w, y, t] - d.phi[j] * u[j, w, y, t] for j in J) -
         sum((cG(d, i) * g[i, w, y, t] for i in It); init = 0.0) - d.lambda[t] * q[w, y, t] -
-        sum((d.wear[i] * (rp[i, w, y, t] + rm[i, w, y, t]) for i in Iw if d.wear[i] > 0); init = 0.0)) for t in T)
+        sum((d.cS[i] * sg[i, w, y, t] for i in Iu); init = 0.0) -
+        sum((d.cR[i] * (dp[i, w, y, t] + dm[i, w, y, t]) for i in Ir if d.cR[i] > 0); init = 0.0)) for t in T)
     first_stage = d.U[k] + d.F[k] * sum(values(d.delta)) + sum((Gamma(d, i, s) * G[(i, s)] for (i, s) in IS); init = 0.0)
     @objective(m, Max, sum(pw[w] * Δ[y] * opv(w, y) for w in W, y in Yr) - first_stage)
 
-    m.ext[:k], m.ext[:W], m.ext[:pw], m.ext[:YG], m.ext[:IS], m.ext[:It], m.ext[:Iw], m.ext[:theta] = k, W, pw, YG, IS, It, Iw, θ
+    m.ext[:k], m.ext[:W], m.ext[:pw], m.ext[:YG], m.ext[:IS], m.ext[:It], m.ext[:Iu], m.ext[:Ir], m.ext[:theta] = k, W, pw, YG, IS, It, Iu, Ir, θ
     return m
 end
 
 const SOLVE_LOG = NamedTuple[]
 function solve!(m)
     optimize!(m)
-    termination_status(m) == OPTIMAL || error("Solve failed: $(termination_status(m))")
+    termination_status(m) in (OPTIMAL, LOCALLY_SOLVED) || error("Solve failed: $(termination_status(m))")
     push!(SOLVE_LOG, (offer = m.ext[:k], vars = num_variables(m), cons = num_constraints(m; count_variable_in_set_constraints = false),
         solve_s = solve_time(m)))
     return m
@@ -275,16 +281,16 @@ end
 plant(m) = Dict{Tuple{String,Int},Float64}(is => value(m[:G][is]) for is in m.ext[:IS])
 plant_by_tech(d, m) = (Gv = plant(m); Dict(i => sum((v for ((ii, _), v) in Gv if ii == i); init = 0.0) for i in d.I))
 
-"""NPV components (USD) per scenario."""
+"""NPV components (USD) per scenario. plant_capital is Σ Γ G (capital at construction start + fixed O&M)."""
 function npv_breakdown(d::CaseData, m)
-    x, u, o, g, q, rp, rm = m[:x], m[:u], m[:o], m[:g], m[:q], m[:rp], m[:rm]
+    x, u, o, g, q, sg = m[:x], m[:u], m[:o], m[:g], m[:q], m[:sg]
     k = m.ext[:k]
     Gv = plant(m)
     capex = sum((Gamma(d, i, s) * v for ((i, s), v) in Gv); init = 0.0)
     fixed = d.F[k] * sum(values(d.delta))
     rows = NamedTuple[]
     for w in m.ext[:W]
-        rev = pen_o = pen_u = fuel = grid = wear = 0.0
+        rev = pen_o = pen_u = fuel = grid = starts_ = 0.0
         for (y, _, Δ) in m.ext[:YG], t in d.T
             wt = Δ * d.wt[t]
             rev += wt * sum(d.r[j] * value(x[j, w, y, t]) for j in d.J)
@@ -292,11 +298,11 @@ function npv_breakdown(d::CaseData, m)
             pen_u += wt * sum(d.phi[j] * value(u[j, w, y, t]) for j in d.J)
             fuel += wt * sum((cG(d, i) * value(g[i, w, y, t]) for i in m.ext[:It]); init = 0.0)
             grid += wt * d.lambda[t] * value(q[w, y, t])
-            wear += wt * sum((d.wear[i] * (value(rp[i, w, y, t]) + value(rm[i, w, y, t])) for i in m.ext[:Iw]); init = 0.0)
+            starts_ += wt * sum((d.cS[i] * value(sg[i, w, y, t]) for i in m.ext[:Iu]); init = 0.0)
         end
         push!(rows, (scenario = w, p = m.ext[:pw][w], revenue = rev, overdue_penalty = pen_o, drop_penalty = pen_u,
-            fuel = fuel, wear = wear, grid_energy = grid, plant_capital = capex, fixed_charges = fixed, upfront = d.U[k],
-            profit = rev - pen_o - pen_u - fuel - wear - grid - capex - fixed - d.U[k]))
+            fuel = fuel, startup = starts_, grid_energy = grid, plant_capital = capex, fixed_charges = fixed, upfront = d.U[k],
+            profit = rev - pen_o - pen_u - fuel - starts_ - grid - capex - fixed - d.U[k]))
     end
     return DataFrame(rows)
 end

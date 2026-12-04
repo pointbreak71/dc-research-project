@@ -57,3 +57,18 @@ sensitivities, checks), run in parallel worker processes. Outputs in `outputs/<e
 | GPUs: whole fleet on whenever there is grid supply; idle GPUs may be switched off only in hours with no grid supply. Report C5/C6 text and variable list edited to say so. | Agreed with Max (3 Dec): the report's "always on" made the no-generation runs infeasible. |
 | Report Section 6 corrected to the Table 1 base case (firm in year 5, 144 curtailed hours). | Internal consistency. |
 | Experiments rebuilt around Section 6 (Steps 1–5, urgent share 40–80%, compute margin ±50%, wear cost). | Section 6. |
+
+---
+
+# Version 4 (4 Dec 2026): model rebuilt to match `final-project.docx`
+
+| Change | Why |
+|---|---|
+| Construction may start in any year 1–15 (was {1, y_k}). Γ_(i,s) = δ_s K_i + f_i Σ_{y ≥ s+L_i} δ_y: capital paid in full at construction start, fixed O&M from commissioning (was annualised capex). Site limit on capacity in service. | Section 4.5.1. |
+| GPUs: powered-on GPUs n_t, with b_t ≤ n_t ≤ C; GPUs may be switched off in any hour (was: whole fleet on whenever there is grid supply). | C5–C6. |
+| On-site generation as a linear relaxation of unit commitment: online capacity m, minimum stable load μ (0.3/0.4/0.5/0.5/0.5), start-ups σ with a start-up cost c^S (0/46/147/0/113 USD per MW started, Kumar et al. 2012 × 1.43), ramping d⁺/d⁻ (cost 0; ramp limit 10%/h for fuel cells). Blocks are cyclic. Replaces the v3 wear cost per MW ramped. | C7–C11, appendix. |
+| Representative weeks weighted 1 (peak-stress week) and 12.75 (each seasonal week). Hot hours are 12:00–20:00 in the summer and peak-stress weeks. | Appendix. |
+| Arrivals: class share × 0.75 C × [1 + 0.2 sin(2π(h − 9)/24)] (no weekday/weekend shape; same profile for both classes). | Appendix. |
+| Fixed O&M taken at the appendix's rounded values (39.6/10.0/7.2/37.8/16.2 USD/kW-yr). | Appendix. |
+| Experiments replaced by Section 5.2: (1) firm vs flexible without generation; (2) with generation and the generation mix; (3) curtailed hours 0–2,190 and urgent share 0–100% (10-point steps), with and without generation. | Section 5.2. |
+| Report builder: results inserted under the three Section 6 headings of `reports/final-project.docx` → `reports/final-project-results.docx`. v3 builder in `scripts/archive/`. v3 outputs in `outputs/archive_v3/`. | — |

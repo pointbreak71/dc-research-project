@@ -1,9 +1,6 @@
-"""Figures for the results section. Every figure is drawn from a CSV in outputs/ (written by
-scripts/run_experiments.jl) and saved to outputs/figures/.
-
-Static PNGs for the Word report (light mode). Categorical colours in the fixed order of the
-dataviz reference palette.
-"""
+"""Figures for Section 6 of final-project.docx. Every figure is drawn from a CSV in outputs/
+(written by scripts/run_experiments.jl) and saved to outputs/figures/ (static PNGs, light mode;
+categorical colours in the fixed order of the dataviz reference palette)."""
 
 import csv
 from collections import defaultdict
@@ -22,7 +19,9 @@ SLOTS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4
 INK, MUTED, GRID = "#191919", "#666666", "#e4e3de"
 TECH = [("E", "Reciprocating engines"), ("A", "Aeroderivative turbines"), ("S", "Industrial simple-cycle"),
         ("F", "Fuel cells"), ("C", "Combined cycle")]
+TCOL = {i: SLOTS[k] for k, (i, _) in enumerate(TECH)}
 plt.rcParams.update({"font.family": "Arial", "font.size": 8})
+FIRM, FLEX = SLOTS[0], SLOTS[1]
 
 
 def rows(rel):
@@ -34,11 +33,14 @@ def f(x):
     return float(x)
 
 
-def style(ax, xlabel, ylabel, ygrid=True):
+def tf(x):
+    return str(x).lower() == "true"
+
+
+def style(ax, xlabel, ylabel):
     ax.set_xlabel(xlabel, fontsize=8.5, color=MUTED)
     ax.set_ylabel(ylabel, fontsize=8.5, color=MUTED)
-    if ygrid:
-        ax.grid(axis="y", color=GRID, lw=0.8)
+    ax.grid(axis="y", color=GRID, lw=0.8)
     ax.set_axisbelow(True)
     for s in ("top", "right"):
         ax.spines[s].set_visible(False)
@@ -54,82 +56,107 @@ def save(fig, name):
     print("wrote", FIG / name)
 
 
-# ------------------------------------------------------------------ 1. NPV of each offer against curtailment hours
-def fig_values():
-    curve = sorted((f(r["curtail_h"]), f(r["K2_npv"]) / 1e9) for r in rows("breakeven/flexible_curve.csv"))
-    gen = sorted((f(r["curtail_h"]), f(r["npv"]) / 1e9) for r in rows("generation/backup_by_curtailment.csv"))
-    base = {(r["offer"], r["generation"]): f(r["npv"]) / 1e9 for r in rows("base/base.csv")}
-    xmax = 2100
-    fig, ax = plt.subplots(figsize=(7.0, 3.3))
-    xs, ys = zip(*[p for p in curve if p[0] <= xmax])
-    ax.plot(xs, ys, color=SLOTS[1], lw=2, label="Flexible, no generation")
-    xs, ys = zip(*[p for p in gen if p[0] <= xmax])
-    ax.plot(xs, ys, color=SLOTS[1], lw=2, ls=(0, (4, 2)), label="Flexible + generation (backup)")
-    ax.axhline(base[("K1", "false")], color=SLOTS[0], lw=2, label="Firm (year 5), no generation")
-    ax.axhline(base[("K1", "true")], color=SLOTS[0], lw=2, ls=(0, (4, 2)), label="Firm (year 5) + generation (bridge)")
+# ------------------------------------------------------------------ 1. NPV of the four base runs
+def fig_base():
+    b = {r["label"]: r for r in rows("base/base.csv")}
+    fig, ax = plt.subplots(figsize=(6.6, 2.9))
+    groups = [("No generation", "Firm, no generation", "Flexible, no generation"),
+              ("With generation", "Firm + generation", "Flexible + generation")]
+    wdt = 0.36
+    for g, (name, firm, flex) in enumerate(groups):
+        for o, (lab, col) in enumerate(((firm, FIRM), (flex, FLEX))):
+            v = f(b[lab]["npv"]) / 1e9
+            x = g + (o - 0.5) * (wdt + 0.03)
+            ax.bar(x, v, wdt, color=col, edgecolor="white", linewidth=1,
+                   label=("Firm offer (grid from year 5)" if o == 0 else "Flexible offer (grid from year 1)") if g == 0 else None)
+            ax.text(x, v + 0.3, f"{v:.1f}", ha="center", va="bottom", fontsize=7.5, color=INK)
+    ax.set_xticks([0, 1])
+    ax.set_xticklabels([g[0] for g in groups], fontsize=8, color=INK)
+    ax.set_ylim(0, max(f(r["npv"]) for r in b.values()) / 1e9 * 1.18)
+    ax.legend(frameon=False, fontsize=7.5, labelcolor=INK, loc="upper left", ncol=2)
+    style(ax, "", "Expected NPV (USD bn)")
+    save(fig, "fig1_base.png")
+
+
+# ------------------------------------------------------------------ 2. NPV against curtailed hours
+def fig_curtailment():
+    cur = rows("sensitivity/curtailment_curve.csv")
+    cross = {tf(r["generation"]): r for r in rows("sensitivity/curtailment_crossing.csv")}
+    fig, ax = plt.subplots(figsize=(6.6, 3.2))
+    for gen, ls, lab in ((False, "-", "no generation"), (True, (0, (4, 2)), "with generation")):
+        pts = sorted((f(r["curtail_h"]), f(r["npv"]) / 1e9) for r in cur if tf(r["generation"]) == gen)
+        ax.plot(*zip(*pts), color=FLEX, lw=2, ls=ls, label=f"Flexible, {lab}")
+        ax.axhline(f(cross[gen]["firm_npv"]) / 1e9, color=FIRM, lw=2, ls=ls, label=f"Firm, {lab}")
+        c = f(cross[gen]["crossing_h"])
+        if 0 < c < 1e9:
+            y = f(cross[gen]["firm_npv"]) / 1e9
+            ax.plot([c], [y], "o", ms=7, color=INK, mec="white", mew=1.5, zorder=5)
+            ax.annotate(f"{c:,.0f} h", (c, y), textcoords="offset points", xytext=(6, 6), fontsize=7.5, color=INK)
+    # flexible without generation against firm with generation
+    pts0 = sorted((f(r["curtail_h"]), f(r["npv"]) / 1e9) for r in cur if not tf(r["generation"]))
+    fg = f(cross[True]["firm_npv"]) / 1e9
+    for (x0, y0), (x1, y1) in zip(pts0[:-1], pts0[1:]):
+        if y0 >= fg > y1:
+            xc = x0 + (y0 - fg) / (y0 - y1) * (x1 - x0)
+            ax.plot([xc], [fg], "o", ms=7, color=INK, mec="white", mew=1.5, zorder=5)
+            ax.annotate(f"{xc:,.0f} h", (xc, fg), textcoords="offset points", xytext=(6, 7), fontsize=7.5, color=INK)
     ax.axvline(144.5, color=MUTED, lw=0.8, ls=":")
-    ax.set_xlim(0, xmax)
-    ax.text(160, 15.0, "base case: 144 h", fontsize=7, color=MUTED)
-    ax.legend(frameon=False, fontsize=7, labelcolor=INK, loc="center right")
+    ax.text(170, 13.0, "base case: 144 h", fontsize=7, color=MUTED)
+    ax.set_xlim(0, 2200)
+    ax.legend(frameon=False, fontsize=7, labelcolor=INK, loc="center right", bbox_to_anchor=(1.0, 0.36), ncol=2)
     style(ax, "Curtailed hours per year under the flexible offer", "Expected NPV (USD bn)")
-    save(fig, "fig1_values.png")
+    save(fig, "fig2_curtailment.png")
 
 
-# ------------------------------------------------------------------ 2. break-even curve (+ urgent-share sensitivity)
-def fig_breakeven():
-    base = sorted((int(r["firm_year"]), f(r["breakeven_h"])) for r in rows("breakeven/breakeven.csv"))
-    sens = defaultdict(list)
-    for r in rows("sensitivity/breakeven_by_case.csv"):
-        if r["group"] == "Urgent share" and "base" not in r["case"]:
-            sens[r["case"]].append((int(r["firm_year"]), f(r["breakeven_h"])))
-    fig, ax = plt.subplots(figsize=(7.0, 3.2))
-    cols = {"40%": SLOTS[2], "50%": SLOTS[3], "70%": SLOTS[4], "80%": SLOTS[5]}
-    for c in ("40%", "50%", "70%", "80%"):
-        pts = sorted(sens[c])
-        ax.plot([p[0] for p in pts], [max(1, min(p[1], 8760)) for p in pts], color=cols[c], lw=1.4, marker="o", ms=4,
-                mec="white", mew=1, label=f"Urgent share {c}")
-    ax.plot([p[0] for p in base], [max(1, min(p[1], 8760)) for p in base], color=SLOTS[0], lw=2.4, marker="o", ms=6,
-            mec="white", mew=1.4, label="Base case (urgent share 60%)", zorder=4)
-    for y, v in base:
-        ax.annotate(f"{v:,.0f} h", (y, max(1, v)), textcoords="offset points", xytext=(0, 8), ha="center", fontsize=7, color=INK)
-    ax.set_yscale("log")
-    ax.set_xticks(range(1, 7))
-    ax.set_xlim(0.7, 6.3)
-    ax.text(0.01, 0.97, "Below a line, flexible service is worth more; above it, firm service is.",
-            transform=ax.transAxes, ha="left", va="top", fontsize=7, color=MUTED)
-    ax.legend(frameon=False, fontsize=7, labelcolor=INK, loc="lower right")
-    style(ax, "Year the firm connection arrives", "Break-even curtailed hours per year (log)")
-    save(fig, "fig2_breakeven.png")
+# ------------------------------------------------------------------ 3. NPV against the urgent share
+def fig_urgent():
+    ur = rows("sensitivity/urgent_share.csv")
+    fig, ax = plt.subplots(figsize=(6.6, 3.2))
+    for lab, col, ls in (("Firm, no generation", FIRM, "-"), ("Flexible, no generation", FLEX, "-"),
+                         ("Firm + generation", FIRM, (0, (4, 2))), ("Flexible + generation", FLEX, (0, (4, 2)))):
+        pts = sorted((100 * f(r["urgent_share"]), f(r["npv"]) / 1e9) for r in ur if r["label"] == lab)
+        ax.plot(*zip(*pts), color=col, lw=2, ls=ls, marker="o", ms=4, mec="white", mew=1, label=lab)
+    ax.axvline(60, color=MUTED, lw=0.8, ls=":")
+    ax.set_xticks(range(0, 101, 10))
+    ax.text(61, 9.5, "base case: 60%", fontsize=7, color=MUTED)
+    ax.legend(frameon=False, fontsize=7, labelcolor=INK, loc="center right", bbox_to_anchor=(1.0, 0.42), ncol=2)
+    style(ax, "Urgent share of work (%)", "Expected NPV (USD bn)")
+    save(fig, "fig3_urgent.png")
 
 
-# ------------------------------------------------------------------ 3. generation built: backup and bridge
+# ------------------------------------------------------------------ 4. generation built across the sensitivities
 def fig_generation():
-    bk = sorted(rows("generation/backup_by_curtailment.csv"), key=lambda r: f(r["curtail_h"]))
-    bk = [r for r in bk if f(r["curtail_h"]) <= 2100]
-    br = sorted(rows("generation/bridge_by_firm_year.csv"), key=lambda r: int(r["firm_year"]))
-    fig, (a1, a2) = plt.subplots(1, 2, figsize=(7.0, 3.0), gridspec_kw={"width_ratios": [1.25, 1]}, sharey=True)
-    xs = [f(r["curtail_h"]) for r in bk]
-    used = [(i, n) for i, n in TECH if any(f(r[f"G_{i}"]) > 0.5 for r in bk + br)]
-    colors = {i: SLOTS[k] for k, (i, _) in enumerate(TECH)}
-    a1.stackplot(xs, *[[f(r[f"G_{i}"]) for r in bk] for i, _ in used], colors=[colors[i] for i, _ in used],
-                 labels=[n for _, n in used], edgecolor="white", linewidth=0.5)
-    a1.set_xlim(0, 2050)
-    a1.set_title("Flexible offer: backup by curtailed hours", fontsize=8.5, color=INK)
-    style(a1, "Curtailed hours per year", "Capacity built (MW)")
-    yrs = [int(r["firm_year"]) for r in br]
-    bottom = [0.0] * len(br)
-    for i, n in used:
-        h = [f(r[f"G_{i}"]) for r in br]
-        a2.bar(yrs, h, 0.62, bottom=bottom, color=colors[i], edgecolor="white", linewidth=1)
-        bottom = [a + b for a, b in zip(bottom, h)]
-    a2.set_xticks(yrs)
-    a2.set_title("Firm offer: generation by connection year", fontsize=8.5, color=INK)
-    style(a2, "Year the firm connection arrives", "")
-    a1.legend(frameon=False, fontsize=7, labelcolor=INK, loc="upper left")
-    save(fig, "fig3_generation.png")
+    cur = sorted((r for r in rows("sensitivity/curtailment_curve.csv") if tf(r["generation"])), key=lambda r: f(r["curtail_h"]))
+    ur = rows("sensitivity/urgent_share.csv")
+    fig, axs = plt.subplots(1, 3, figsize=(7.0, 2.9), sharey=True, gridspec_kw={"width_ratios": [1.2, 1, 1]})
+    used = [(i, n) for i, n in TECH if any(f(r[f"G_{i}"]) > 0.5 for r in cur + ur)]
+    xs = [f(r["curtail_h"]) for r in cur]
+    axs[0].stackplot(xs, *[[f(r[f"G_{i}"]) for r in cur] for i, _ in used], colors=[TCOL[i] for i, _ in used],
+                     labels=[n for _, n in used], edgecolor="white", linewidth=0.5)
+    axs[0].set_xlim(0, 2190)
+    axs[0].set_title("Flexible offer, by curtailed hours", fontsize=8, color=INK)
+    style(axs[0], "Curtailed hours per year", "Capacity built (MW)")
+    for ax, lab, title in ((axs[1], "Flexible + generation", "Flexible offer, by urgent share"),
+                           (axs[2], "Firm + generation", "Firm offer, by urgent share")):
+        rr = sorted((r for r in ur if r["label"] == lab), key=lambda r: f(r["urgent_share"]))
+        xs = [100 * f(r["urgent_share"]) for r in rr]
+        bottom = [0.0] * len(rr)
+        for i, _ in used:
+            h = [f(r[f"G_{i}"]) for r in rr]
+            ax.bar(xs, h, 7.0, bottom=bottom, color=TCOL[i], edgecolor="white", linewidth=0.8)
+            bottom = [a + b for a, b in zip(bottom, h)]
+        ax.set_xticks(range(0, 101, 20))
+        ax.set_title(title, fontsize=8, color=INK)
+        style(ax, "Urgent share (%)", "")
+    fig.legend(*axs[0].get_legend_handles_labels(), frameon=False, fontsize=7, labelcolor=INK, loc="lower center",
+               ncol=len(used), bbox_to_anchor=(0.5, -0.01))
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    fig.savefig(FIG / "fig4_generation.png", dpi=220, facecolor="white")
+    plt.close(fig)
+    print("wrote", FIG / "fig4_generation.png")
 
 
-for fn in (fig_values, fig_breakeven, fig_generation):
+for fn in (fig_base, fig_curtailment, fig_urgent, fig_generation):
     try:
         fn()
     except FileNotFoundError as e:

@@ -146,3 +146,44 @@ def insert_after_para(doc, find_text, new_xml_fn):
         if find_text in para_text(mt.group(0)):
             return doc[:mt.end()] + new_xml_fn(mt.group(0)) + doc[mt.end():]
     raise ValueError(f"not found: {find_text[:60]}")
+
+
+# ---------------------------------------------------------------- styles of final-project.docx
+DOC_PPR = '<w:pPr><w:ind w:left="0" w:firstLine="0"/></w:pPr>'
+
+
+def Pd(text):
+    """Body paragraph in final-project.docx's style (default paragraph style, no indent)."""
+    return f"<w:p>{DOC_PPR}{runs(text)}</w:p>"
+
+
+def caption_d(label, text, keep_next=True):
+    kn = "<w:keepNext/>" if keep_next else ""
+    return (f'<w:p><w:pPr>{kn}<w:spacing w:before="200" w:after="80"/><w:ind w:left="0" w:firstLine="0"/></w:pPr>'
+            f'{_run(label + " ", bold=True, size=20)}{runs(text, size=20)}</w:p>')
+
+
+def table_d(header, rows, widths, left_cols=1, size=18):
+    """Table in final-project.docx's style: rules above and below the header row and under the last row."""
+    total = sum(widths)
+    grid = "".join(f'<w:gridCol w:w="{w}"/>' for w in widths)
+    rule = '<w:{0} w:val="single" w:sz="8" w:space="0" w:color="000000"/>'
+
+    def cell(txt, i, head, last):
+        jc = "left" if i < left_cols else "right"
+        b = (rule.format("top") + rule.format("bottom")) if head else (rule.format("bottom") if last else "")
+        border = f"<w:tcBorders>{b}</w:tcBorders>" if b else ""
+        body = _run(str(txt), bold=True, size=size) if head else runs(str(txt), size=size)
+        return (f'<w:tc><w:tcPr><w:tcW w:w="{widths[i]}" w:type="dxa"/>{border}<w:vAlign w:val="center"/></w:tcPr>'
+                f'<w:p><w:pPr><w:spacing w:before="40" w:after="40"/><w:ind w:left="0" w:firstLine="0"/>'
+                f'<w:jc w:val="{jc}"/></w:pPr>{body}</w:p></w:tc>')
+
+    head = ('<w:tr><w:trPr><w:cantSplit/><w:tblHeader/><w:jc w:val="center"/></w:trPr>' +
+            "".join(cell(h, i, True, False) for i, h in enumerate(header)) + "</w:tr>")
+    body = "".join('<w:tr><w:trPr><w:cantSplit/><w:jc w:val="center"/></w:trPr>' +
+                   "".join(cell(v, i, False, n == len(rows) - 1) for i, v in enumerate(r)) + "</w:tr>"
+                   for n, r in enumerate(rows))
+    return (f'<w:tbl><w:tblPr><w:tblW w:w="{total}" w:type="dxa"/><w:jc w:val="center"/><w:tblLayout w:type="fixed"/>'
+            '<w:tblCellMar><w:left w:w="80" w:type="dxa"/><w:right w:w="80" w:type="dxa"/></w:tblCellMar>'
+            '<w:tblLook w:val="0000" w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="0" w:noVBand="0"/>'
+            f'</w:tblPr><w:tblGrid>{grid}</w:tblGrid>{head}{body}</w:tbl>')
