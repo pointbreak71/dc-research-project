@@ -1,198 +1,238 @@
-"""Experiment definitions (instructions §4). Loaded by scripts/run_experiments.jl on every worker.
-Each task is a function returning a NamedTuple of DataFrames; the driver writes them to outputs/.
+"""Experiments of the final report, Section 6 (Steps 1–5 and the sensitivity analysis).
+Each task returns a NamedTuple of DataFrames; scripts/run_experiments.jl writes them to outputs/.
 """
 
 include(joinpath(@__DIR__, "..", "src", "model.jl"))
 using DataFrames, Printf
 
-const OWNED = ["E", "F", "A", "C"]
+const NOGEN = String[]
+const FIRM_YEARS = 1:6
+const H_GRID = [0, 25, 50, 75, 100, 144, 200, 300, 500, 750, 1000, 1500, 2000]   # h/yr, flexible offer
 
-# --------------------------------------------------------------------------- configurations
-"Branch, id, label and Options builder for every configuration in the main table."
-const CONFIGS = [
-    ("A", "A0", "Baseline: firm only, wait 4 years, no plant", d -> opts(d; firm = true)),
-    ("A", "A1", "+ flexible connection", d -> opts(d; firm = true, flexible = true)),
-    ("A", "A2", "+ flexible + backup generation", d -> opts(d; firm = true, flexible = true, backup = :all)),
-    ("A", "A3", "+ split connection (firm + conditional firm)", d -> opts(d; firm = true, flexible = true, split = true, backup = :all)),
-    ("B", "B1", "Firm + bridge (model picks technology)", d -> opts(d; firm = true, bridge = :all)),
-    ("B", "B1o", "Firm + bridge, owned plant only", d -> opts(d; firm = true, bridge = OWNED)),
-    ("B", "B2", "Flexible + bridge + backup, no firm", d -> opts(d; flexible = true, bridge = :all, backup = :all)),
-    ("B", "B3", "Firm + bridge, rented plant only", d -> opts(d; firm = true, bridge = ["R"])),
-    ("B", "B4", "Fully islanded behind the meter (K0)", d -> opts(d; island = true, btm = :all)),
-    ("All", "C-All", "All options available", d -> opts(d; firm = true, flexible = true, split = true, island = true,
-        bridge = :all, backup = :all, btm = :all)),
-]
-const VSS_CONFIGS = Set(["A0", "B1", "C-All"])
-config_opts(id, d) = only(c[4] for c in CONFIGS if c[2] == id)(d)
-
-"One-row summary of a solved configuration."
-function summarise(d, m, vals; extra = (;))
-    br = npv_breakdown(d, m)
-    Gv = plant(m)
-    role = generation_by_role(d, m)
-    o = m.ext[:offer]
-    ttp = time_to_power(d, m)
-    row = (;
-        extra...,
-        offer = label(o),
-        npv = objective_value(m),
-        (Symbol("npv_", w) => br.profit[k] for (k, w) in enumerate(br.scenario))...,
-        (Symbol("G_", i, "_keep") => Gv[i, :keep] for i in d.I)...,
-        (Symbol("G_", i, "_ret") => Gv[i, :ret] for i in d.I)...,
-        G_total = sum(values(Gv)),
-        gen_bridge_GWh = sum(role[i, :bridge] for i in d.I),
-        gen_backup_GWh = sum(role[i, :backup] for i in d.I),
-        gen_btm_GWh = sum(role[i, :btm] for i in d.I),
-        time_to_power_yr = ttp,
-        first_revenue_year = isfinite(ttp) ? floor(Int, ttp) + 1 : 0,
-        (Symbol("best_", k) => get(vals, k, NaN) for k in ("K0", "K1", "K2", "K3"))...,
-    )
-    return row, br
-end
-
-function vss_evpi(d, op, rp)
-    θbar = sum(d.p[w] * d.theta[w, 1] for w in d.W)
-    ev, _ = solve_config(d, op; scenarios = ["S1"], theta_override = Dict("S1" => θbar))
-    o, Gev = ev.ext[:offer], plant(ev)
-    eev = objective_value(solve!(build_model(d, op, o; fix_G = Gev)))
-    ws = Dict(w => solve_config(d, op; scenarios = [w])[1] for w in d.W)
-    Ews = sum(d.p[w] * objective_value(ws[w]) for w in d.W)
-    rpv = objective_value(rp)
-    return (rp = rpv, ev_offer = label(o), ev_G_total = sum(values(Gev)), eev = eev, vss = rpv - eev,
-        ws_S1 = objective_value(ws["S1"]), ws_S2 = objective_value(ws["S2"]), ws_S3 = objective_value(ws["S3"]),
-        ws_offers = join([label(ws[w].ext[:offer]) for w in d.W], "/"), e_ws = Ews, evpi = Ews - rpv)
-end
-
-function task_config(id)
-    d = load_case()
-    br_, label_ = only((c[1], c[3]) for c in CONFIGS if c[2] == id)
-    op = config_opts(id, d)
-    m, vals = solve_config(d, op)
-    row, br = summarise(d, m, vals; extra = (branch = br_, config = id, label = label_))
-    br.config .= id
-    out = (config = DataFrame([row]), breakdown = br, operations = (ops = operations_summary(d, m); ops.config .= id; ops))
-    if id in VSS_CONFIGS
-        out = merge(out, (vss = DataFrame([merge((config = id,), vss_evpi(d, op, m))]),))
-    end
-    return out
-end
-
-# --------------------------------------------------------------------------- frontier / acceleration
-const FRONTIER = [
-    ("Firm, no plant", ["K1"], d -> opts(d; firm = true)),
-    ("Firm + bridge", ["K1"], d -> opts(d; firm = true, bridge = :all)),
-    ("Firm + rented bridge", ["K1"], d -> opts(d; firm = true, bridge = ["R"])),
-    ("Firm + owned bridge", ["K1"], d -> opts(d; firm = true, bridge = OWNED)),
-    ("Split, no plant", ["K3"], d -> opts(d; split = true)),
-    ("Split, all plant roles", ["K3"], d -> opts(d; split = true, bridge = :all, backup = :all, btm = :all)),
-]
-
-"Firm connection arrives in year T (K3's conditional share turns firm at the same time)."
-function task_frontier(T)
-    rows = NamedTuple[]
-    for (name, _, f) in FRONTIER
-        d = load_case()
-        d.ycon["K1"] = T
-        d.conv["K3"] = T
-        m, vals = solve_config(d, f(d))
-        row, _ = summarise(d, m, vals; extra = (strategy = name, T_firm = T))
-        push!(rows, row)
-    end
-    return (frontier = DataFrame(rows),)
-end
-
-# --------------------------------------------------------------------------- sensitivities (around C-All)
-set_margin!(d, f) = (for j in d.J; d.r[j] *= f; d.rho[j] *= f; d.phi[j] *= f; end; d)
-function set_curtailment!(d, k, H)
+"Number of top-price modelled hours whose weighted count is closest to H (same rule as the data)."
+function n_for(d, H)
     order = sort(d.T; by = t -> d.lambda[t], rev = true)
-    for t in d.T; d.mask[k, t] = 0.0; end
-    cum = 0.0
+    n, cum = 0, 0.0
     for t in order
         cum + d.wt[t] / 2 > H + 1e-9 && break
-        d.mask[k, t] = 1.0
-        cum += d.wt[t]
+        n += 1; cum += d.wt[t]
     end
-    return cum
+    return n
+end
+hours_for(d, n) = sum(d.wt[t] for t in sort(d.T; by = t -> d.lambda[t], rev = true)[1:n]; init = 0.0)
+
+"Solve offer k and summarise in one row."
+function run(d, k; techs = d.I, extra = (;), keep = false, kw...)
+    m = solve!(build_model(d, k; techs, kw...))
+    br = npv_breakdown(d, m)
+    ex(c) = sum(br.p .* br[!, c])
+    Gt = plant_by_tech(d, m)
+    Gv = plant(m)
+    row = (; extra..., offer = k, generation = !isempty(techs), npv = objective_value(m),
+        (Symbol("npv_", w) => br.profit[n] for (n, w) in enumerate(br.scenario))...,
+        (Symbol("G_", i) => Gt[i] for i in d.I)..., G_total = sum(values(Gt)),
+        G_start_1 = sum((v for ((_, s), v) in Gv if s == 1); init = 0.0),
+        G_start_later = sum((v for ((_, s), v) in Gv if s > 1); init = 0.0),
+        work_summary(d, m)...,
+        revenue = ex(:revenue), overdue_penalty = ex(:overdue_penalty), drop_penalty = ex(:drop_penalty),
+        fuel = ex(:fuel), wear = ex(:wear), grid_energy = ex(:grid_energy), plant_capital = br.plant_capital[1],
+        fixed_charges = br.fixed_charges[1], upfront = br.upfront[1])
+    return keep ? (row, m, br) : row
 end
 
-"(group, label, value, offers affected (nothing = all), modifier)"
-const SENS = [
-    ("Compute margin", "x0.5", 0.5, nothing, d -> set_margin!(d, 0.5)),
-    ("Compute margin", "x2", 2.0, nothing, d -> set_margin!(d, 2.0)),
-    ("Compute margin", "x4.4 (previous version)", 4.39, nothing, d -> set_margin!(d, 5.0 / d.r["U"])),
-    ("Flexible curtailment (h/yr)", "100", 100.0, ["K2"], d -> set_curtailment!(d, "K2", 100.0)),
-    ("Flexible curtailment (h/yr)", "250", 250.0, ["K2"], d -> set_curtailment!(d, "K2", 250.0)),
-    ("Flexible curtailment (h/yr)", "500", 500.0, ["K2"], d -> set_curtailment!(d, "K2", 500.0)),
-    ("Flexible curtailment (h/yr)", "1000", 1000.0, ["K2"], d -> set_curtailment!(d, "K2", 1000.0)),
-    ("Low-demand scenario", "S3 θ = 0.3", 0.3, nothing, d -> (for y in d.Y; d.theta["S3", y] = 0.3; end)),
-    ("Low-demand scenario", "p(S3) = 0.4", 0.4, nothing, d -> (d.p["S1"] = 0.3; d.p["S3"] = 0.4)),
-    ("Gas price (USD/MMBtu)", "2.00", 2.0, nothing, d -> (d.gas = 2.0)),
-    ("Gas price (USD/MMBtu)", "6.00", 6.0, nothing, d -> (d.gas = 6.0)),
-    ("Plant lead times", "+1 year", 1.0, nothing, d -> (for i in d.I; d.lead[i] += 1.0; end)),
-    ("Plant lead times", "+2 years", 2.0, nothing, d -> (for i in d.I; d.lead[i] += 2.0; end)),
-    ("Rental lease", "\$50/kW-month", 600.0, nothing, d -> (d.lease["R"] = 600e3)),
-    ("Resale of owned bridge plant", "0% (sunk)", 0.0, nothing, d -> (for i in OWNED; d.resale[i] = 0.0; end)),
-    ("Margin decline (weakest assumption)", "10%/yr", 0.10, nothing, d -> (for y in d.Y; d.mu[y] = 0.9^(y - 1); end)),
-    ("Margin decline (weakest assumption)", "25%/yr", 0.25, nothing, d -> (for y in d.Y; d.mu[y] = 0.75^(y - 1); end)),
-]
-
-function task_sens(n)
-    grp, lab, val, affected, f = SENS[n]
-    d = load_case()
-    f(d)
-    op = config_opts("C-All", d)
-    m, vals = solve_config(d, op; only = affected)
-    row, _ = summarise(d, m, vals; extra = (group = grp, case = lab, value = val, affected = affected === nothing ? "all" : join(affected, ",")))
-    return (sensitivity = DataFrame([row]),)
-end
-
-# --------------------------------------------------------------------------- checks
+# ------------------------------------------------------------------ checks
 function task_checks()
     rows = NamedTuple[]
     chk(name, pass, detail) = push!(rows, (check = name, pass = pass, detail = detail))
-    include(joinpath(@__DIR__, "..", "test", "legacy_check.jl"))
-    chk("legacy reproduction (3 cases)", Base.invokelatest(getfield(Main, :legacy_check)), "previous version's data and options; see test/legacy_check.jl")
-
     d = load_case()
-    # year aggregation is exact
-    op = opts(d; firm = true, bridge = :all, backup = :all)
-    fixG = Dict(("R", :ret) => 50.0, ("E", :keep) => 30.0, ("F", :keep) => 10.0)
-    a = objective_value(solve!(build_model(d, op, Offer(d, "K1"); fix_G = fixG)))
-    b = objective_value(solve!(build_model(d, op, Offer(d, "K1"); fix_G = fixG, aggregate_years = false)))
-    chk("year aggregation exact", abs(a - b) <= 1e-6 * abs(b), @sprintf("%.6e vs %.6e", a, b))
+    fixG = Dict(("F", 1) => 50.0, ("S", 5) => 40.0, ("C", 1) => 60.0, ("E", 1) => 20.0)
+    a_ = objective_value(solve!(build_model(d, "K1"; fix_G = fixG)))
+    b_ = objective_value(solve!(build_model(d, "K1"; fix_G = fixG, aggregate_years = false)))
+    chk("year aggregation exact", abs(a_ - b_) <= 1e-6 * abs(b_), @sprintf("%.6e vs %.6e", a_, b_))
 
-    # K2 without plant: no compute in curtailed hours, urgent work dropped only then, deferrable all shifted
-    m = solve!(build_model(d, opts(d; flexible = true), Offer(d, "K2"); scenarios = ["S1"]))
+    m = solve!(build_model(d, "K2"; techs = NOGEN, scenarios = ["S1"]))
     curt = [t for t in d.T if d.mask["K2", t] > 0]
     YG = m.ext[:YG]
     xc = sum(value(m[:x][j, "S1", y, t]) for j in d.J, (y, _, _) in YG, t in curt)
     dU = sum(value(m[:u]["U", "S1", y, t]) for (y, _, _) in YG, t in d.T)
     dUc = sum(value(m[:u]["U", "S1", y, t]) for (y, _, _) in YG, t in curt)
     dD = sum(value(m[:u]["D", "S1", y, t]) for (y, _, _) in YG, t in d.T)
-    chk("K2 no plant: curtailment behaviour", xc < 1e-3 && abs(dU - dUc) < 1e-3 && dD < 1e-3,
-        @sprintf("compute in curtailed h %.2e; urgent dropped outside curtailment %.2e; deferrable dropped %.2e", xc, dU - dUc, dD))
+    chk("flexible, no generation: no compute in curtailed hours; urgent work lost only then", xc < 1e-3 && abs(dU - dUc) < 1e-3,
+        @sprintf("compute in curtailed hours %.1e; urgent dropped outside them %.1e; deferrable dropped %.0f GPU-h", xc, dU - dUc, dD))
 
-    # K1 without plant: nothing served before connection
-    m = solve!(build_model(d, opts(d; firm = true), Offer(d, "K1"); scenarios = ["S1"]))
+    m = solve!(build_model(d, "K1"; techs = NOGEN, scenarios = ["S1"]))
     pre = sum(value(m[:x][j, "S1", y, t]) for j in d.J, (y, _, _) in m.ext[:YG] if y < d.ycon["K1"] for t in d.T)
-    chk("K1 no plant: no compute before connection", pre < 1e-3, @sprintf("%.2e GPU-h", pre))
+    idle_on = all(value(m[:s_]["S1", y, t]) < 1e-6 for (y, _, _) in m.ext[:YG] if y >= d.ycon["K1"] for t in d.T)
+    chk("firm, no generation: no compute before connection; fleet on once connected", pre < 1e-3 && idle_on, @sprintf("%.1e GPU-h before connection", pre))
 
-    # bridge-only plant never runs after connection; signs of NPV components
-    m, _ = solve_config(d, opts(d; firm = true, bridge = :all))
-    role = generation_by_role(d, m)
-    post = sum(role[i, r] for i in d.I for r in (:backup, :btm))
-    chk("bridge plant idle after connection", post < 1e-6, @sprintf("%.2e GWh", post))
+    m = solve!(build_model(d, "K1"))
     br = npv_breakdown(d, m)
-    neg = minimum(Matrix(br[:, [:revenue, :overdue_penalty, :drop_penalty, :fuel, :grid_energy, :plant_capital, :fixed_charges, :upfront]]))
-    chk("NPV components non-negative", neg >= -1e-3, @sprintf("min component %.3e", neg))
-
-    # islanded campus: N+1 holds and no work dropped in S1
-    m, _ = solve_config(d, opts(d; island = true, btm = :all))
-    Gv = plant(m)
-    firmcap = sum(d.alpha_hot[i] * Gv[i, p] for i in d.I for p in PLANS)
-    largest = maximum(d.unit[i] for i in d.I if Gv[i, :keep] + Gv[i, :ret] > 1e-3)
-    peak = d.PUE * d.e * d.C
-    chk("islanded N+1 reserve", firmcap - largest >= peak - 1e-3, @sprintf("hot-hour capacity %.1f MW - largest unit %.1f >= peak %.1f", firmcap, largest, peak))
-    # enumeration = MILP optimum: best offer value equals max over offers
+    neg = minimum(Matrix(br[:, [:revenue, :overdue_penalty, :drop_penalty, :fuel, :wear, :grid_energy, :plant_capital, :fixed_charges, :upfront]]))
+    chk("NPV components non-negative", neg >= -1e-3, @sprintf("min component %.2e", neg))
+    gpre = maximum((value(m[:g][i, w, y, t]) for i in m.ext[:It], w in m.ext[:W], (y, _, _) in m.ext[:YG], t in d.T
+        if sum((value(m[:G][(i, s)]) for s in starts(d, "K1", i) if s + d.L[i] <= y); init = 0.0) < 1e-9); init = 0.0)
+    chk("no generation before commissioning", gpre < 1e-6, @sprintf("max output %.1e MW", gpre))
     return (checks = DataFrame(rows),)
+end
+
+# ------------------------------------------------------------------ Steps 1–3 base runs
+function task_base()
+    d = load_case()
+    rows = NamedTuple[]
+    brs = DataFrame()
+    for (step, k, techs, label) in (("1", "K1", NOGEN, "Baseline: firm, no generation"),
+                                    ("2", "K2", NOGEN, "Flexible, no generation"),
+                                    ("3", "K1", d.I, "Firm + generation"),
+                                    ("3", "K2", d.I, "Flexible + generation"))
+        r, m, br = run(d, k; techs, keep = true, extra = (step = step, label = label))
+        push!(rows, r)
+        br.label .= label
+        append!(brs, br)
+    end
+    return (base = DataFrame(rows), breakdown = brs)
+end
+
+# ------------------------------------------------------------------ Step 2 break-even curve (no generation)
+"""Firm value by connection year, the flexible value curve over curtailment hours and, for each
+firm year, the curtailment hours at which the two offers are worth the same (bisection on the
+nested set of top-price hours, linear interpolation between neighbours)."""
+function breakeven(d; tag = (;))
+    k1 = Dict{Int,Float64}()
+    for y in FIRM_YEARS
+        d.ycon["K1"] = y
+        k1[y] = objective_value(solve!(build_model(d, "K1"; techs = NOGEN)))
+    end
+    d.ycon["K1"] = 5
+    NMAX = length(d.T)
+    cache = Dict{Int,Float64}()
+    k2(n) = get!(cache, n) do
+        set_curtailment_n!(d, "K2", n)
+        objective_value(solve!(build_model(d, "K2"; techs = NOGEN)))
+    end
+    rows = NamedTuple[]
+    for y in FIRM_YEARS
+        target = k1[y]
+        if k2(0) < target
+            X = 0.0
+        elseif k2(NMAX) >= target
+            X = Inf
+        else
+            lo, hi = 0, NMAX
+            while hi - lo > 1
+                mid = (lo + hi) ÷ 2
+                k2(mid) >= target ? (lo = mid) : (hi = mid)
+            end
+            a_, b_ = k2(lo), k2(hi)
+            X = hours_for(d, lo) + (a_ - target) / (a_ - b_) * (hours_for(d, hi) - hours_for(d, lo))
+        end
+        push!(rows, (; tag..., firm_year = y, K1_npv = target, breakeven_h = X))
+    end
+    for H in H_GRID
+        k2(n_for(d, H))
+    end
+    curve = DataFrame([(; tag..., n = n, curtail_h = hours_for(d, n), K2_npv = v) for (n, v) in sort(collect(cache))])
+    set_curtailment_n!(d, "K2", n_for(d, 144.0))
+    return DataFrame(rows), curve
+end
+
+function task_breakeven()
+    d = load_case()
+    be, curve = breakeven(d; tag = (case = "base",))
+    return (breakeven = be, curve = curve)
+end
+
+# ------------------------------------------------------------------ Steps 3–4 generation
+"Flexible offer with generation over curtailment hours, and the threshold where backup first pays."
+function task_backup()
+    d = load_case()
+    res = Dict{Int,NamedTuple}()
+    solve_n(n) = get!(res, n) do
+        H = set_curtailment_n!(d, "K2", n)
+        g = run(d, "K2"; extra = (curtail_h = H,))
+        g0 = objective_value(solve!(build_model(d, "K2"; techs = NOGEN)))
+        merge(g, (npv_nogen = g0, value_of_generation = g.npv - g0))
+    end
+    for H in H_GRID
+        solve_n(n_for(d, H))
+    end
+    ns = sort(collect(keys(res)))
+    builds(n) = solve_n(n).G_total > 0.5
+    first_build = nothing
+    for (a_, b_) in zip(ns[1:end-1], ns[2:end])
+        if !builds(a_) && builds(b_)
+            lo, hi = a_, b_
+            while hi - lo > 1
+                mid = (lo + hi) ÷ 2
+                builds(mid) ? (hi = mid) : (lo = mid)
+            end
+            first_build = (h_without = hours_for(d, lo), h_with = hours_for(d, hi), techs = solve_n(hi))
+            break
+        end
+    end
+    curve = DataFrame([res[n] for n in sort(collect(keys(res)))])
+    fb = first_build === nothing ? DataFrame(note = ["generation built at every curtailment level tested"]) :
+         DataFrame([merge((h_no_build = first_build.h_without, h_first_build = first_build.h_with), first_build.techs)])
+    return (backup_curve = curve, backup_first = fb)
+end
+
+"Firm offer with generation as the wait for the grid lengthens."
+function task_bridge()
+    d = load_case()
+    rows = NamedTuple[]
+    for y in 1:8
+        d.ycon["K1"] = y
+        g = run(d, "K1"; extra = (firm_year = y,))
+        g0 = objective_value(solve!(build_model(d, "K1"; techs = NOGEN)))
+        push!(rows, merge(g, (npv_nogen = g0, value_of_generation = g.npv - g0)))
+    end
+    return (bridge = DataFrame(rows),)
+end
+
+# ------------------------------------------------------------------ Step 5 uncertainty
+function task_uncertainty()
+    d = load_case()
+    best(f) = (vals = Dict(k => f(k) for k in d.K); kbest = argmax(k -> objective_value(vals[k]), d.K); (kbest, vals[kbest], vals))
+    rp_k, rp, _ = best(k -> solve!(build_model(d, k)))
+    θbar = sum(d.p[w] * d.theta[w, 1] for w in d.W)
+    ev_k, ev, _ = best(k -> solve!(build_model(d, k; scenarios = ["S1"], theta_override = Dict("S1" => θbar))))
+    eev = objective_value(solve!(build_model(d, ev_k; fix_G = plant(ev))))
+    ws = Dict(w => best(k -> solve!(build_model(d, k; scenarios = [w]))) for w in d.W)
+    Ews = sum(d.p[w] * objective_value(ws[w][2]) for w in d.W)
+    tot(m) = sum(values(plant(m)); init = 0.0)
+    return (vss_evpi = DataFrame([(;
+        rp_offer = rp_k, rp = objective_value(rp), rp_G = tot(rp), theta_bar = θbar,
+        ev_offer = ev_k, ev_G = tot(ev), eev = eev, vss = objective_value(rp) - eev,
+        (Symbol("ws_", w) => objective_value(ws[w][2]) for w in d.W)..., (Symbol("ws_offer_", w) => ws[w][1] for w in d.W)...,
+        (Symbol("ws_G_", w) => tot(ws[w][2]) for w in d.W)..., e_ws = Ews, evpi = Ews - objective_value(rp))]),)
+end
+
+# ------------------------------------------------------------------ sensitivity analysis
+set_margin!(d, f) = (for j in d.J; d.r[j] *= f; d.rho[j] *= f; d.phi[j] *= f; end; d)
+
+const SENS = [
+    ("Urgent share", "40%", d -> set_urgent_share!(d, 0.4)),
+    ("Urgent share", "50%", d -> set_urgent_share!(d, 0.5)),
+    ("Urgent share", "60% (base)", d -> d),
+    ("Urgent share", "70%", d -> set_urgent_share!(d, 0.7)),
+    ("Urgent share", "80%", d -> set_urgent_share!(d, 0.8)),
+    ("Compute margin", "-50%", d -> set_margin!(d, 0.5)),
+    ("Compute margin", "+50%", d -> set_margin!(d, 1.5)),
+    ("Wear cost", "none", d -> (for i in d.I; d.wear[i] = 0.0; end)),
+    ("Wear cost", "x3", d -> (for i in d.I; d.wear[i] *= 3; end)),
+]
+
+function task_sens(n)
+    grp, case, f = SENS[n]
+    d = load_case()
+    f(d)
+    tag = (group = grp, case = case)
+    rows = [run(d, k; techs, extra = (; tag..., label = lab))
+            for (k, techs, lab) in (("K1", NOGEN, "Firm, no generation"), ("K2", NOGEN, "Flexible, no generation"),
+                                    ("K1", d.I, "Firm + generation"), ("K2", d.I, "Flexible + generation"))]
+    out = (sensitivity = DataFrame(rows),)
+    if grp != "Wear cost"
+        be, curve = breakeven(d; tag)
+        out = merge(out, (sens_breakeven = be, sens_curve = curve))
+    end
+    return out
 end

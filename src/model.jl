@@ -1,36 +1,26 @@
-"""Two-stage stochastic model: what is speed to power worth to a data-centre developer?
+"""Two-stage stochastic model of how a hyperscaler should secure power for an AI campus
+(the formulation in the final report, Section 4).
 
-Extends the "15.S09 project final" model (../15s09-project, commit 4ef672c + final run) so that
-every experiment is the SAME model with options switched on or off (see `Options`).
+Stage 1 (one run per grid offer k ∈ {K1 firm, K2 flexible}): onsite capacity G[i, s] (MW) of
+technology i ∈ {E reciprocating engines, A aeroderivative turbines, S industrial simple-cycle
+turbines, F solid oxide fuel cells, C combined cycle} whose construction starts in year s ∈ S.
+Capacity is commissioned in year s + L_i and paid for (annualised capex + fixed O&M) from then to
+the end of the horizon. The plant's role is not fixed: it runs in any hour once commissioned.
 
-Stage 1 (before demand is known)
-  * one grid offer k:  K0 no grid (islanded), K1 firm (connects in year ycon_K1),
-    K2 flexible (connects early, the whole load is curtailable in H hours a year),
-    K3 split (a firm share φ plus a curtailable share, which turns firm at year conv_K3).
-    With `accelerate`, K1 may also be bought for an earlier year at an upgrade payment.
-  * onsite capacity G[i,p] (MW) for each technology i and holding plan p:
-      :keep — held for the whole horizon;
-      :ret  — retired at grid connection (bridge only): owned plant is sold for a share of its
-              book value, rented plant goes back to the lessor.
-Stage 2 (per scenario ω, year y, hour t): work served / dropped / overdue per class, plant
-  dispatch g[i,p], grid imports q, idle GPUs powered down s.
+Stage 2 (each scenario ω, year y, hour t): work processed x, dropped u and overdue o per class;
+onsite output g, grid imports q, hour-to-hour output increases r⁺ and decreases r⁻ (wear cost and
+ramp limits); idle GPUs switched off s.
 
-Plant roles are modelled by WHEN a plant may run (instructions §2.3):
-  g[i,p,ω,y,t] ≤ α_i,t · avail_i,y · window_i,p,k(y,t) · G[i,p]
-  window (keep) = min(1, a_bridge·1(y < ycon) + a_backup·1(t curtailed) + a_btm)
-  window (ret)  = 1(y < ycon)                           (needs a_bridge)
-avail_i,y ∈ [0,1] is the share of year y in which technology i has been delivered: the plant is
-ordered at the commitment date, the campus is ready `B` years later (start of year 1), and the
-plant arrives after its lead time ℓ_i, i.e. avail = clamp(y − max(0, ℓ_i − B), 0, 1).
-
-Solution method: the offer binary is the only choice that changes the operating problem's data,
-so each allowed offer is solved as its own model (an LP, or a small MILP when a technology has
-a minimum unit size or the islanded reserve constraint is active) and the best is kept. This is
-exactly the optimum of the MILP with z_k binary (Σ z_k = 1): z enters only through which offer's
-data (connection year, import limit, curtailment, charges) apply, and exactly one is chosen.
-
-Exact reformulations kept from the previous version: cumulative served work S, and years with
-identical operating problems solved once and weighted by their summed discount factors.
+Implementation notes (exact unless flagged):
+  * S (construction start years) = {1, y_k}: build now, or when the grid connection arrives.
+    Between those dates every year has the same data, so starting in another year is never
+    better (per-year value and cost of a plant are constant within each period).
+  * Years with the same operating problem (grid connected or not, which (i, s) plants are
+    commissioned, θ_ω,y) are solved once and weighted by their summed discount factors.
+  * GPUs: whenever the campus has grid supply, the whole fleet is on and idle GPUs draw e0.
+    In hours with no grid supply (before connection, or curtailed), idle GPUs can be switched
+    off (s), so only the GPUs actually running draw power.
+  * Fixed grid charge F_k is charged in every year of the horizon (the report's convention).
 """
 
 using CSV, DataFrames, Gurobi, JuMP
@@ -38,10 +28,7 @@ using CSV, DataFrames, Gurobi, JuMP
 const ROOT = dirname(@__DIR__)
 const GRB_ENV = Ref{Gurobi.Env}()
 grb_env() = (isassigned(GRB_ENV) || (GRB_ENV[] = Gurobi.Env()); GRB_ENV[])
-const NEVER = 99                      # "year" of an event that never happens in the horizon
-const PLANS = (:keep, :ret)
 
-# ============================================================================ data
 Base.@kwdef mutable struct CaseData
     K::Vector{String}
     J::Vector{String}
@@ -50,19 +37,17 @@ Base.@kwdef mutable struct CaseData
     Y::Vector{Int}
     T::Vector{Int}
     I::Vector{String}
-    block::Dict{Int,Int}
     first_of_block::Dict{Int,Bool}
     last_of_block::Dict{Int,Bool}
     hour_in_block::Dict{Int,Int}
     wt::Dict{Int,Float64}
     hot::Dict{Int,Bool}
     lambda::Dict{Int,Float64}
-    mask::Dict{Tuple{String,Int},Float64}           # 1 in the offer's curtailment hours
+    mask::Dict{Tuple{String,Int},Float64}
     A::Dict{Tuple{String,String,Int},Float64}
     cumA::Dict{Tuple{String,String,Int},Float64}
     p::Dict{String,Float64}
     theta::Dict{Tuple{String,Int},Float64}
-    mu::Dict{Int,Float64}                           # revenue multiplier by year (1 = constant)
     wacc::Float64
     delta::Dict{Int,Float64}
     D::Dict{String,Int}
@@ -70,43 +55,33 @@ Base.@kwdef mutable struct CaseData
     rho::Dict{String,Float64}
     phi::Dict{String,Float64}
     C::Float64
-    e::Float64
-    e0::Float64
+    e::Float64                 # MW per busy GPU
+    e0::Float64                # MW per idle GPU
     PUE::Float64
     Gmax::Float64
-    B::Float64                                      # campus build time (years)
-    gas::Float64                                    # USD/MMBtu
-    # technologies
-    own::Dict{String,Bool}
-    capex::Dict{String,Float64}                     # USD/MW
-    fom::Dict{String,Float64}                       # USD/MW-yr
-    lease::Dict{String,Float64}                     # USD/MW-yr (rented plant)
+    gas::Float64
+    capex::Dict{String,Float64}      # USD/MW
+    fom::Dict{String,Float64}        # USD/MW-yr
+    vom::Dict{String,Float64}
+    hr::Dict{String,Float64}         # MMBtu/MWh
+    L::Dict{String,Int}              # lead time from campus energisation (years)
     life::Dict{String,Int}
-    resale::Dict{String,Float64}                    # share of book value recovered if sold at connection
-    hr::Dict{String,Float64}                        # MMBtu/MWh
-    vom::Dict{String,Float64}                       # USD/MWh
     alpha::Dict{Tuple{String,Int},Float64}
-    alpha_hot::Dict{String,Float64}
-    R::Dict{String,Float64}
-    lead::Dict{String,Float64}                      # years from commitment to delivery
-    unit::Dict{String,Float64}                      # MW per unit (N+1 reserve)
-    Gmin::Dict{String,Float64}                      # minimum build if built at all (MW)
-    # offers
+    R::Dict{String,Float64}          # ramp limit, share of capacity per hour (1 = none)
+    wear::Dict{String,Float64}       # USD per MW ramped
     ycon::Dict{String,Int}
     P::Dict{String,Float64}
     F::Dict{String,Float64}
     U::Dict{String,Float64}
-    share::Dict{String,Float64}                     # firm share φ_k (K1 = 1, K2 = 0)
-    conv::Dict{String,Int}                          # year from which the whole offer is firm
-    accel_cost::Float64                             # USD per year of K1 acceleration (NaN = unknown)
-    reserve_units::Int                              # islanded campus: N + reserve_units
-    legacy::Bool                                    # cost conventions of the previous version
 end
 
 cG(d::CaseData, i) = d.hr[i] * d.gas + d.vom[i]
 crf(r, n) = r / (1 - (1 + r)^-n)
-disc(d::CaseData, y) = 1 / (1 + d.wacc)^y
-avail(d::CaseData, i, y) = clamp(y - max(0.0, d.lead[i] - d.B), 0.0, 1.0)
+a(d::CaseData, k, y) = y >= d.ycon[k] ? 1.0 : 0.0
+"Share of offer k's import limit available in (y, t)."
+gridshare(d::CaseData, k, y, t) = a(d, k, y) * (1 - get(d.mask, (k, t), 0.0))
+"Present cost Γ_(i,s) of 1 MW of technology i whose construction starts in year s."
+Gamma(d::CaseData, i, s) = (crf(d.wacc, d.life[i]) * d.capex[i] + d.fom[i]) * sum(d.delta[y] for y in d.Y if y >= s + d.L[i]; init = 0.0)
 
 function recompute_cumA!(d::CaseData)
     for j in d.J, w in d.W
@@ -120,7 +95,7 @@ function recompute_cumA!(d::CaseData)
     return d
 end
 
-"""Rescale arrivals of each class (e.g. to change the urgent share at fixed total volume)."""
+"Rescale arrivals of each class (e.g. to change the urgent share at fixed total volume)."
 function scale_arrivals!(d::CaseData, factor::Dict{String,Float64})
     for (j, w, t) in keys(d.A)
         d.A[j, w, t] *= factor[j]
@@ -128,199 +103,71 @@ function scale_arrivals!(d::CaseData, factor::Dict{String,Float64})
     return recompute_cumA!(d)
 end
 
-set_wacc!(d::CaseData, r) = (d.wacc = r; d.delta = Dict(y => 1 / (1 + r)^y for y in d.Y); d)
+"Set the urgent share of volume (base 0.6) at fixed total volume."
+function set_urgent_share!(d::CaseData, share)
+    base = Dict(j => sum(d.A[j, d.W[1], t] for t in d.T) for j in d.J)
+    tot = sum(values(base))
+    return scale_arrivals!(d, Dict("U" => share * tot / base["U"], "D" => (1 - share) * tot / base["D"]))
+end
 
-col(df, c, default) = hasproperty(df, c) ? df[!, c] : fill(default, nrow(df))
+"Curtail offer k fully in the n highest-price modelled hours (nested in n). Returns h/yr."
+function set_curtailment_n!(d::CaseData, k, n)
+    order = sort(d.T; by = t -> d.lambda[t], rev = true)
+    for t in d.T; d.mask[k, t] = 0.0; end
+    for t in order[1:n]; d.mask[k, t] = 1.0; end
+    return sum(d.wt[t] for t in order[1:n]; init = 0.0)
+end
 
 function load_case(datadir = joinpath(ROOT, "data"))
     rd(f) = CSV.read(joinpath(datadir, f), DataFrame)
     par = Dict(String(r.name) => Float64(r.value) for r in eachrow(rd("parameters.csv")))
     cls, scen, th, off = rd("classes.csv"), rd("scenarios.csv"), rd("theta_by_year.csv"), rd("offers.csv")
     hrs, cur, arr, tech = rd("hours.csv"), rd("curtailment.csv"), rd("arrivals.csv"), rd("technologies.csv")
-    legacy = !hasproperty(tech, :lead_time_yr)          # previous-version data files
-
     T = Int.(hrs.t)
     hib = Dict(Int(r.t) => Int(r.hour_in_block) for r in eachrow(hrs))
     nb = Int(par["hours_per_block"])
     Y = collect(1:Int(par["n_years"]))
-    K = String.(off.k)
-    I = String.(tech.i)
     hot = Dict(Int(r.t) => Bool(r.hot) for r in eachrow(hrs))
     wacc = par["WACC"]
-    B = get(par, "campus_build_yr", 0.0)
-    gas = get(par, "gas_price", 3.75)
-    vom = Dict(String(r.i) => Float64(r.vom) for r in eachrow(tech))
-    hr = Dict(String(r.i) => Float64(r.heat_rate_MMBtu_per_MWh) for r in eachrow(tech))
-    if legacy   # previous version: IG (USD/MW-yr, incl. FOM) paid in years 1..15; plant ready in year yG
-        own = Dict(i => true for i in I)
-        capex = Dict(String(r.i) => Float64(r.IG) for r in eachrow(tech))   # stored as annual payment
-        fom = Dict(i => 0.0 for i in I)
-        lead = Dict(String(r.i) => B + Float64(r.yG) - 1 for r in eachrow(tech))
-        life = Dict(i => 20 for i in I)
-        gas = 1.0
-        hr = Dict(String(r.i) => Float64(r.cG) for r in eachrow(tech))       # cG = hr·gas + 0
-        vom = Dict(i => 0.0 for i in I)
-    else
-        own = Dict(String(r.i) => String(r.ownership) == "own" for r in eachrow(tech))
-        capex = Dict(String(r.i) => 1000 * Float64(r.capex_per_kW) for r in eachrow(tech))
-        fom = Dict(String(r.i) => 1000 * Float64(r.fom_per_kW_yr) for r in eachrow(tech))
-        lead = Dict(String(r.i) => Float64(r.lead_time_yr) for r in eachrow(tech))
-        life = Dict(String(r.i) => Int(r.life_yr) for r in eachrow(tech))
-    end
-
+    col(c) = Dict(String(r.i) => Float64(r[c]) for r in eachrow(tech))
     d = CaseData(
-        K = K, J = String.(cls.j), JU = String.(cls.j[cls.urgent]), W = String.(scen.w), Y = Y, T = T, I = I,
-        block = Dict(Int(r.t) => Int(r.block) for r in eachrow(hrs)),
-        first_of_block = Dict(t => hib[t] == 1 for t in T),
-        last_of_block = Dict(t => hib[t] == nb for t in T),
-        hour_in_block = hib,
-        wt = Dict(Int(r.t) => Float64(r.w) for r in eachrow(hrs)),
-        hot = hot,
+        K = String.(off.k), J = String.(cls.j), JU = String.(cls.j[cls.urgent]), W = String.(scen.w), Y = Y, T = T,
+        I = String.(tech.i),
+        first_of_block = Dict(t => hib[t] == 1 for t in T), last_of_block = Dict(t => hib[t] == nb for t in T),
+        hour_in_block = hib, wt = Dict(Int(r.t) => Float64(r.w) for r in eachrow(hrs)), hot = hot,
         lambda = Dict(Int(r.t) => Float64(r.lambda) for r in eachrow(hrs)),
         mask = Dict((String(r.k), Int(r.t)) => Float64(r.E) for r in eachrow(cur)),
         A = Dict((String(r.j), String(r.w), Int(r.t)) => Float64(r.A) for r in eachrow(arr)),
         cumA = Dict{Tuple{String,String,Int},Float64}(),
         p = Dict(String(r.w) => Float64(r.p) for r in eachrow(scen)),
         theta = Dict((String(r.w), Int(r.y)) => Float64(r.theta) for r in eachrow(th)),
-        mu = Dict(y => 1.0 for y in Y),
-        wacc = wacc,
-        delta = Dict(y => 1 / (1 + wacc)^y for y in Y),
+        wacc = wacc, delta = Dict(y => 1 / (1 + wacc)^y for y in Y),
         D = Dict(String(r.j) => Int(r.deadline_h) for r in eachrow(cls)),
         r = Dict(String(r.j) => Float64(r.r) for r in eachrow(cls)),
         rho = Dict(String(r.j) => Float64(r.rho) for r in eachrow(cls)),
         phi = Dict(String(r.j) => Float64(r.phi) for r in eachrow(cls)),
-        C = par["C"], e = par["e"], e0 = par["e0"], PUE = par["PUE"], Gmax = par["Gmax"], B = B, gas = gas,
-        own = own, capex = capex, fom = fom,
-        lease = Dict(zip(I, Float64.(1000 .* col(tech, :lease_per_kW_yr, 0.0)))),
-        life = life,
-        resale = Dict(zip(I, Float64.(col(tech, :resale_frac, 0.0)))),
-        hr = hr, vom = vom,
+        C = par["C"], e = par["e"], e0 = par["e0"], PUE = par["PUE"], Gmax = par["Gmax"], gas = par["gas_price"],
+        capex = Dict(i => 1000v for (i, v) in col(:capex_per_kW)), fom = Dict(i => 1000v for (i, v) in col(:fom_per_kW_yr)),
+        vom = col(:vom), hr = col(:heat_rate_MMBtu_per_MWh),
+        L = Dict(String(r.i) => Int(r.lead_yr) for r in eachrow(tech)),
+        life = Dict(String(r.i) => Int(r.life_yr) for r in eachrow(tech)),
         alpha = Dict((String(r.i), t) => (hot[t] ? Float64(r.alpha_hot) : Float64(r.alpha_normal)) for r in eachrow(tech) for t in T),
-        alpha_hot = Dict(String(r.i) => Float64(r.alpha_hot) for r in eachrow(tech)),
-        R = Dict(String(r.i) => Float64(r.ramp) for r in eachrow(tech)),
-        lead = lead,
-        unit = Dict(zip(I, Float64.(col(tech, :unit_MW, 0.0)))),
-        Gmin = Dict(zip(I, Float64.(col(tech, :min_build_MW, 0.0)))),
+        R = col(:ramp), wear = col(:wear_per_MW),
         ycon = Dict(String(r.k) => Int(r.ycon) for r in eachrow(off)),
         P = Dict(String(r.k) => Float64(r.P) for r in eachrow(off)),
         F = Dict(String(r.k) => Float64(r.F) for r in eachrow(off)),
         U = Dict(String(r.k) => Float64(r.U) for r in eachrow(off)),
-        share = Dict(zip(K, Float64.(hasproperty(off, :firm_share) ? off.firm_share : [Float64(h) > 0 ? 0.0 : 1.0 for h in off.H]))),
-        conv = Dict(zip(K, Int.(col(off, :convert_year, NEVER)))),
-        accel_cost = get(par, "accel_cost_per_year", NaN),
-        reserve_units = Int(get(par, "reserve_units", 1)),
-        legacy = legacy,
     )
     return recompute_cumA!(d)
 end
 
-# ============================================================================ options
-"""Availability flags (instructions §2.1). Offers: firm K1, flexible K2, split K3, island K0;
-`accelerate` lets K1 be bought for an earlier year. Per technology: bridge / backup / btm roles."""
-Base.@kwdef mutable struct Options
-    firm::Bool = true
-    flexible::Bool = false
-    split::Bool = false
-    island::Bool = false
-    accelerate::Bool = false
-    bridge::Dict{String,Bool} = Dict{String,Bool}()
-    backup::Dict{String,Bool} = Dict{String,Bool}()
-    btm::Dict{String,Bool} = Dict{String,Bool}()
-end
+"Construction start years: build now, or when the grid connection arrives (if it can still commission)."
+starts(d::CaseData, k, i) = [s for s in sort(unique([1, d.ycon[k]])) if s + d.L[i] <= maximum(d.Y)]
 
-"""Convenience constructor: `opts(d; firm=true, flexible=true, bridge=["A","R"], backup=:all)`.
-Technology lists accept a vector of ids, `:all` or `:none`."""
-function opts(d::CaseData; firm = false, flexible = false, split = false, island = false, accelerate = false,
-    bridge = :none, backup = :none, btm = :none)
-    pick(v) = v === :all ? Set(d.I) : v === :none ? Set{String}() : Set(String.(v))
-    b, k, m = pick(bridge), pick(backup), pick(btm)
-    return Options(; firm, flexible, split, island, accelerate,
-        bridge = Dict(i => i in b for i in d.I), backup = Dict(i => i in k for i in d.I), btm = Dict(i => i in m for i in d.I))
-end
-
-"""One concrete offer to solve: base offer k, connection year and any extra upfront payment."""
-struct Offer
-    k::String
-    ycon::Int
-    extra_U::Float64
-end
-Offer(d::CaseData, k::String) = Offer(k, d.ycon[k], 0.0)
-label(o::Offer) = o.extra_U > 0 ? "$(o.k)@y$(o.ycon)" : o.k
-
-"""The offers an Options value allows."""
-function offers(d::CaseData, o::Options)
-    out = Offer[]
-    o.island && "K0" in d.K && push!(out, Offer(d, "K0"))
-    if o.firm
-        push!(out, Offer(d, "K1"))
-        if o.accelerate && !isnan(d.accel_cost)
-            for y in 1:d.ycon["K1"]-1
-                push!(out, Offer("K1", y, d.accel_cost * (d.ycon["K1"] - y)))
-            end
-        end
-    end
-    o.flexible && push!(out, Offer(d, "K2"))
-    o.split && "K3" in d.K && push!(out, Offer(d, "K3"))
-    return out
-end
-
-# ============================================================================ offer data in (y, t)
-connected(o::Offer, y) = y >= o.ycon
-"Share of the import limit lost to curtailment in (y, t)."
-curt(d::CaseData, o::Offer, y, t) = connected(o, y) && y < d.conv[o.k] ? (1 - d.share[o.k]) * get(d.mask, (o.k, t), 0.0) : 0.0
-"Share of the import limit available in (y, t)."
-gridshare(d::CaseData, o::Offer, y, t) = d.P[o.k] <= 0 ? 0.0 : (connected(o, y) ? 1.0 : 0.0) - curt(d, o, y, t)
-
-"Dispatch window of plant (i, plan) under offer o, in [0, 1]."
-function window(d::CaseData, op::Options, o::Offer, i, plan, y, t)
-    pre = connected(o, y) ? 0.0 : 1.0
-    plan == :ret && return op.bridge[i] ? pre : 0.0
-    return min(1.0, (op.bridge[i] ? pre : 0.0) + (op.backup[i] && curt(d, o, y, t) > 0 ? 1.0 : 0.0) + (op.btm[i] ? 1.0 : 0.0))
-end
-
-"Is plan p of technology i usable at all (some open hour once delivered)?"
-function usable(d::CaseData, op::Options, o::Offer, i, plan)
-    plan == :ret && (o.ycon >= NEVER || !op.bridge[i]) && return false
-    if plan == :keep && o.ycon < NEVER && !op.backup[i] && !op.btm[i]
-        return false            # bridge-only plant is held as :ret (sold / returned at connection)
-    end
-    return any(avail(d, i, y) > 0 && window(d, op, o, i, plan, y, t) > 0 for y in d.Y for t in d.T)
-end
-
-"""Present value of the cost of 1 MW of plan (i, p) under offer o (USD/MW).
-Owned: capex annualised with the capital recovery factor over the economic life, charged in each
-horizon year from delivery (the book value left after year 15 is the plant's residual value),
-plus FOM while held. If retired at connection, the plant is sold for `resale` × book value,
-i.e. the remaining annuities (to the end of its life) are charged at (1 − resale).
-Rented: lease per MW-yr, paid only in the (shares of) years it is held and usable."""
-function plant_cost(d::CaseData, op::Options, o::Offer, i, plan)
-    if d.legacy           # previous version: IG·Σδ over years 1..15, plant always held
-        return d.capex[i] * sum(values(d.delta))
-    end
-    held = [y for y in d.Y if avail(d, i, y) > 0 && (plan == :keep || y < o.ycon)]
-    isempty(held) && return 0.0
-    if d.own[i]
-        ann = d.capex[i] * crf(d.wacc, d.life[i])
-        c = sum(disc(d, y) * (ann + d.fom[i] * avail(d, i, y)) for y in held)
-        if plan == :ret
-            y0 = first(held)
-            c += (1 - d.resale[i]) * ann * sum(disc(d, y) for y in o.ycon:(y0+d.life[i]-1); init = 0.0)
-        end
-        return c
-    else
-        used = [y for y in held if any(window(d, op, o, i, plan, y, t) > 0 for t in d.T)]
-        return sum(disc(d, y) * d.lease[i] * avail(d, i, y) for y in used; init = 0.0)
-    end
-end
-
-fixed_charge_pv(d::CaseData, o::Offer) =
-    d.F[o.k] * sum(d.delta[y] for y in d.Y if d.legacy || connected(o, y); init = 0.0)
-
-# ============================================================================ year groups
 """Group years with identical operating problems: (rep year, years, Σδ)."""
-function year_groups(d::CaseData, o::Offer; aggregate = true, theta = (w, y) -> d.theta[w, y], W = d.W)
+function year_groups(d::CaseData, k, IS; W = d.W, theta = (w, y) -> d.theta[w, y], aggregate = true)
     aggregate || return [(y, [y], d.delta[y]) for y in d.Y]
-    sig(y) = (connected(o, y), y < d.conv[o.k], Tuple(avail(d, i, y) for i in d.I), Tuple(theta(w, y) for w in W), d.mu[y])
+    sig(y) = (a(d, k, y), Tuple(y >= s + d.L[i] for (i, s) in IS), Tuple(theta(w, y) for w in W))
     groups = Dict{Any,Vector{Int}}()
     for y in d.Y
         push!(get!(groups, sig(y), Int[]), y)
@@ -328,215 +175,161 @@ function year_groups(d::CaseData, o::Offer; aggregate = true, theta = (w, y) -> 
     return sort([(minimum(ys), ys, sum(d.delta[y] for y in ys)) for ys in values(groups)]; by = first)
 end
 
-# ============================================================================ model
 """
-Build the extensive form for one offer `o` under options `op`. Keywords:
-  fix_G           Dict((i, plan) => MW) to fix stage-1 capacity (EEV evaluation)
+Build the extensive form for grid offer `k`. Keywords:
+  techs           technologies that may be built (default all; String[] = no onsite generation)
+  fix_G           Dict((i, s) => MW) to fix stage-1 capacity (EEV evaluation)
   scenarios       subset of Ω (probabilities renormalised)
   theta_override  Dict(w => θ) used in every year (EV problem)
-  aggregate_years merge years with identical operating problems (exact)
 """
-function build_model(d::CaseData, op::Options, o::Offer; fix_G = nothing, scenarios = nothing,
-    aggregate_years = true, theta_override = nothing, silent = true)
+function build_model(d::CaseData, k; techs = d.I, fix_G = nothing, scenarios = nothing, theta_override = nothing,
+    aggregate_years = true, silent = true)
     W = scenarios === nothing ? d.W : scenarios
     pw = Dict(w => d.p[w] / sum(d.p[v] for v in W) for w in W)
     θ(w, y) = theta_override === nothing ? d.theta[w, y] : theta_override[w]
-    YG = year_groups(d, o; aggregate = aggregate_years, theta = θ, W = W)
-    Yr = [g[1] for g in YG]
-    T, J, I = d.T, d.J, d.I
-    IP = [(i, p) for i in I for p in PLANS]
-    island = o.k == "K0"
+    IS = Tuple{String,Int}[(i, s) for i in techs for s in starts(d, k, i)]
+    It = String[i for i in d.I if any(is -> is[1] == i, IS)]
+    YG = year_groups(d, k, IS; W, theta = θ, aggregate = aggregate_years)
+    Yr = [gr[1] for gr in YG]
+    Δ = Dict(gr[1] => gr[3] for gr in YG)
+    T, J = d.T, d.J
+    Iw = String[i for i in It if d.wear[i] > 0 || d.R[i] < 1]          # need r⁺, r⁻
 
     m = Model(() -> Gurobi.Optimizer(grb_env()))
     silent && set_silent(m)
-    set_optimizer_attribute(m, "MIPGap", 1e-6)
     nthreads = parse(Int, get(ENV, "GRB_THREADS", "0"))
     nthreads > 0 && set_optimizer_attribute(m, "Threads", nthreads)
 
-    @variable(m, G[I, PLANS] >= 0)
+    @variable(m, G[IS] >= 0)
     @variable(m, x[J, W, Yr, T] >= 0)
     @variable(m, u[J, W, Yr, T] >= 0)
-    @variable(m, o_[J, W, Yr, T] >= 0)
-    @variable(m, S[J, W, Yr, T] >= 0)
-    ok = Dict((i, p) => usable(d, op, o, i, p) for (i, p) in IP)
-    IPu = Tuple{String,Symbol}[ip for ip in IP if ok[ip]]          # plant plans that can run
-    @variable(m, g[IPu, W, Yr, T] >= 0)
+    @variable(m, o[J, W, Yr, T] >= 0)
+    @variable(m, B[J, W, Yr, T] >= 0)                                  # cumulative processed + dropped
+    @variable(m, g[It, W, Yr, T] >= 0)
     @variable(m, q[W, Yr, T] >= 0)
-    @variable(m, s[W, Yr, T] >= 0)
-
-    # ---- stage 1: availability, size limits, minimum builds, islanded reserve
-    for (i, p) in IP
-        ok[i, p] || fix(G[i, p], 0.0; force = true)
-        fix_G !== nothing && ok[i, p] && fix(G[i, p], get(fix_G, (i, p), 0.0); force = true)
-    end
-    @constraint(m, sum(G[i, p] for (i, p) in IP) <= d.Gmax)
-    needb = Tuple{String,Symbol}[(i, p) for (i, p) in IP if ok[i, p] && fix_G === nothing && (d.Gmin[i] > 0 || island)]
-    b = Dict(ip => @variable(m, binary = true, base_name = "b[$(ip)]") for ip in needb)
-    for (i, p) in needb
-        @constraint(m, G[i, p] <= d.Gmax * b[(i, p)])
-        d.Gmin[i] > 0 && @constraint(m, G[i, p] >= d.Gmin[i] * b[(i, p)])
-    end
-    if island && d.reserve_units > 0 && fix_G === nothing
-        # N + k: firm capacity (hot-hour rating) less the largest k units of any built type covers peak load
-        peak = d.PUE * d.e * d.C
-        for (i, p) in needb
-            @constraint(m, sum(d.alpha_hot[ii] * G[ii, pp] for (ii, pp) in IP) - d.reserve_units * d.unit[i] * b[(i, p)] >= peak)
+    @variable(m, s_[W, Yr, T] >= 0)                                    # idle GPUs switched off
+    @variable(m, rp[Iw, W, Yr, T] >= 0)
+    @variable(m, rm[Iw, W, Yr, T] >= 0)
+    if fix_G !== nothing
+        for is in IS
+            fix(G[is], get(fix_G, is, 0.0); force = true)
         end
     end
+    isempty(IS) || @constraint(m, sum(G[is] for is in IS) <= d.Gmax)                     # C7 site limit
+    Gav(i, y) = sum((G[(i, s)] for s in starts(d, k, i) if s + d.L[i] <= y); init = 0.0)
 
-    # ---- stage 2
     for w in W, y in Yr, t in T
         for j in J
-            prev = d.first_of_block[t] ? 0.0 : S[j, w, y, t-1]
-            @constraint(m, S[j, w, y, t] == prev + x[j, w, y, t] + u[j, w, y, t])
-            @constraint(m, S[j, w, y, t] <= θ(w, y) * d.cumA[j, w, t])                          # C1 arrivals
-            if d.hour_in_block[t] - d.D[j] >= 1                                                 # C2 deadlines
-                @constraint(m, S[j, w, y, t] + o_[j, w, y, t] >= θ(w, y) * d.cumA[j, w, t-d.D[j]])
+            prev = d.first_of_block[t] ? 0.0 : B[j, w, y, t-1]
+            @constraint(m, B[j, w, y, t] == prev + x[j, w, y, t] + u[j, w, y, t])
+            @constraint(m, B[j, w, y, t] <= θ(w, y) * d.cumA[j, w, t])                      # C1 arrivals
+            if d.hour_in_block[t] - d.D[j] >= 1                                             # C2 deadlines
+                @constraint(m, B[j, w, y, t] + o[j, w, y, t] >= θ(w, y) * d.cumA[j, w, t-d.D[j]])
             end
-            j in d.JU && fix(o_[j, w, y, t], 0.0; force = true)                                # C3 urgent
-            d.last_of_block[t] && @constraint(m, S[j, w, y, t] == θ(w, y) * d.cumA[j, w, t])   # C4 block end
+            j in d.JU && fix(o[j, w, y, t], 0.0; force = true)                             # C3 urgent
+            d.last_of_block[t] && @constraint(m, B[j, w, y, t] == θ(w, y) * d.cumA[j, w, t]) # C4 block end
         end
         busy = sum(x[j, w, y, t] for j in J)
-        gs = gridshare(d, o, y, t)
-        @constraint(m, busy + s[w, y, t] <= d.C)                                                # C5 GPUs
-        @constraint(m, s[w, y, t] <= d.C * (1 - gs))                                            # power-down only without grid
-        @constraint(m, d.PUE * (d.e * busy + d.e0 * (d.C - busy - s[w, y, t])) ==               # C6 power balance
-            sum(g[ip, w, y, t] for ip in IPu; init = 0.0) + q[w, y, t])
-        for ip in IPu
-            i, p = ip
-            cap = d.alpha[i, t] * avail(d, i, y) * window(d, op, o, i, p, y, t)
-            if cap <= 0
-                fix(g[ip, w, y, t], 0.0; force = true)
-                continue
-            end
-            @constraint(m, g[ip, w, y, t] <= cap * G[i, p])                                     # C7 plant
-            if d.R[i] < 1 && !d.first_of_block[t]                                               # C8 ramp
-                @constraint(m, g[ip, w, y, t] - g[ip, w, y, t-1] <= d.R[i] * G[i, p])
-                @constraint(m, g[ip, w, y, t-1] - g[ip, w, y, t] <= d.R[i] * G[i, p])
+        gs = gridshare(d, k, y, t)
+        @constraint(m, busy + s_[w, y, t] <= d.C)                                          # C5 GPUs
+        gs > 0 && fix(s_[w, y, t], 0.0; force = true)                                      # fleet on when grid supplies
+        @constraint(m, d.PUE * (d.e * busy + d.e0 * (d.C - busy - s_[w, y, t])) ==          # C6 power balance
+            sum((g[i, w, y, t] for i in It); init = 0.0) + q[w, y, t])
+        for i in It
+            @constraint(m, g[i, w, y, t] <= d.alpha[i, t] * Gav(i, y))                     # C8 availability
+            if i in Iw
+                if d.first_of_block[t]
+                    fix(rp[i, w, y, t], 0.0; force = true); fix(rm[i, w, y, t], 0.0; force = true)
+                else
+                    @constraint(m, g[i, w, y, t] - g[i, w, y, t-1] == rp[i, w, y, t] - rm[i, w, y, t])   # C9
+                    if d.R[i] < 1                                                           # C10 ramp limit
+                        @constraint(m, rp[i, w, y, t] <= d.R[i] * Gav(i, y))
+                        @constraint(m, rm[i, w, y, t] <= d.R[i] * Gav(i, y))
+                    end
+                end
             end
         end
-        @constraint(m, q[w, y, t] <= d.P[o.k] * gs)                                            # C9 grid
+        @constraint(m, q[w, y, t] <= d.P[k] * gs)                                          # C11 grid
     end
 
-    op_val(w, y) = sum(
-        d.wt[t] * (
-            d.mu[y] * sum(d.r[j] * x[j, w, y, t] - d.rho[j] * o_[j, w, y, t] - d.phi[j] * u[j, w, y, t] for j in J) -
-            sum(cG(d, ip[1]) * g[ip, w, y, t] for ip in IPu; init = 0.0) - d.lambda[t] * q[w, y, t]
-        ) for t in T)
-    Δ = Dict(gr[1] => gr[3] for gr in YG)
-    pc = Dict((i, p) => plant_cost(d, op, o, i, p) for (i, p) in IP)
-    first_stage = d.U[o.k] + o.extra_U + fixed_charge_pv(d, o) + sum(pc[i, p] * G[i, p] for (i, p) in IP)
-    @objective(m, Max, sum(pw[w] * Δ[y] * op_val(w, y) for w in W, y in Yr) - first_stage)
+    opv(w, y) = sum(d.wt[t] * (
+        sum(d.r[j] * x[j, w, y, t] - d.rho[j] * o[j, w, y, t] - d.phi[j] * u[j, w, y, t] for j in J) -
+        sum((cG(d, i) * g[i, w, y, t] for i in It); init = 0.0) - d.lambda[t] * q[w, y, t] -
+        sum((d.wear[i] * (rp[i, w, y, t] + rm[i, w, y, t]) for i in Iw if d.wear[i] > 0); init = 0.0)) for t in T)
+    first_stage = d.U[k] + d.F[k] * sum(values(d.delta)) + sum((Gamma(d, i, s) * G[(i, s)] for (i, s) in IS); init = 0.0)
+    @objective(m, Max, sum(pw[w] * Δ[y] * opv(w, y) for w in W, y in Yr) - first_stage)
 
-    m.ext[:W], m.ext[:pw], m.ext[:YG], m.ext[:offer], m.ext[:opts], m.ext[:pc] = W, pw, YG, o, op, pc
-    m.ext[:theta] = θ
-    m.ext[:IPu] = IPu
+    m.ext[:k], m.ext[:W], m.ext[:pw], m.ext[:YG], m.ext[:IS], m.ext[:It], m.ext[:Iw], m.ext[:theta] = k, W, pw, YG, IS, It, Iw, θ
     return m
 end
 
+const SOLVE_LOG = NamedTuple[]
 function solve!(m)
     optimize!(m)
     termination_status(m) == OPTIMAL || error("Solve failed: $(termination_status(m))")
+    push!(SOLVE_LOG, (offer = m.ext[:k], vars = num_variables(m), cons = num_constraints(m; count_variable_in_set_constraints = false),
+        solve_s = solve_time(m)))
     return m
 end
 
-plant(m) = Dict((string(i), p) => value(m[:G][i, p]) for i in axes(m[:G], 1) for p in PLANS)
-plant_by_tech(d, m) = (Gv = plant(m); Dict(i => Gv[i, :keep] + Gv[i, :ret] for i in d.I))
+plant(m) = Dict{Tuple{String,Int},Float64}(is => value(m[:G][is]) for is in m.ext[:IS])
+plant_by_tech(d, m) = (Gv = plant(m); Dict(i => sum((v for ((ii, _), v) in Gv if ii == i); init = 0.0) for i in d.I))
 
-"""Solve every offer `op` allows and return (best model, Dict(offer label => objective))."""
-const SOLVE_LOG = NamedTuple[]
-
-function solve_config(d::CaseData, op::Options; only = nothing, kw...)
-    best, vals = nothing, Dict{String,Float64}()
-    for o in offers(d, op)
-        only !== nothing && !(o.k in only) && continue
-        t0 = time()
-        m = build_model(d, op, o; kw...)
-        t1 = time()
-        solve!(m)
-        push!(SOLVE_LOG, (offer = label(o), vars = num_variables(m),
-            cons = num_constraints(m; count_variable_in_set_constraints = false),
-            binaries = count(is_binary, all_variables(m)), build_s = t1 - t0, solve_s = solve_time(m)))
-        vals[label(o)] = objective_value(m)
-        (best === nothing || objective_value(m) > objective_value(best) + 1e-6) && (best = m)
-    end
-    best === nothing && error("no offer available under these options")
-    return best, vals
-end
-
-# ============================================================================ summaries
-"""NPV components (USD) of a solved model, per scenario."""
+"""NPV components (USD) per scenario."""
 function npv_breakdown(d::CaseData, m)
-    x, u, o_, g, q = m[:x], m[:u], m[:o_], m[:g], m[:q]
-    o = m.ext[:offer]
+    x, u, o, g, q, rp, rm = m[:x], m[:u], m[:o], m[:g], m[:q], m[:rp], m[:rm]
+    k = m.ext[:k]
     Gv = plant(m)
-    IP = [(i, p) for i in d.I for p in PLANS]
-    capex = sum(m.ext[:pc][i, p] * Gv[i, p] for (i, p) in IP)
-    fixed = fixed_charge_pv(d, o)
-    upfront = d.U[o.k] + o.extra_U
+    capex = sum((Gamma(d, i, s) * v for ((i, s), v) in Gv); init = 0.0)
+    fixed = d.F[k] * sum(values(d.delta))
     rows = NamedTuple[]
     for w in m.ext[:W]
-        rev = pen_o = pen_u = fuel = grid = 0.0
+        rev = pen_o = pen_u = fuel = grid = wear = 0.0
         for (y, _, Δ) in m.ext[:YG], t in d.T
             wt = Δ * d.wt[t]
-            rev += wt * d.mu[y] * sum(d.r[j] * value(x[j, w, y, t]) for j in d.J)
-            pen_o += wt * d.mu[y] * sum(d.rho[j] * value(o_[j, w, y, t]) for j in d.J)
-            pen_u += wt * d.mu[y] * sum(d.phi[j] * value(u[j, w, y, t]) for j in d.J)
-            fuel += wt * sum(cG(d, ip[1]) * value(g[ip, w, y, t]) for ip in m.ext[:IPu]; init = 0.0)
+            rev += wt * sum(d.r[j] * value(x[j, w, y, t]) for j in d.J)
+            pen_o += wt * sum(d.rho[j] * value(o[j, w, y, t]) for j in d.J)
+            pen_u += wt * sum(d.phi[j] * value(u[j, w, y, t]) for j in d.J)
+            fuel += wt * sum((cG(d, i) * value(g[i, w, y, t]) for i in m.ext[:It]); init = 0.0)
             grid += wt * d.lambda[t] * value(q[w, y, t])
+            wear += wt * sum((d.wear[i] * (value(rp[i, w, y, t]) + value(rm[i, w, y, t])) for i in m.ext[:Iw]); init = 0.0)
         end
-        push!(rows, (
-            scenario = w, p = m.ext[:pw][w], revenue = rev, overdue_penalty = pen_o, drop_penalty = pen_u,
-            fuel = fuel, grid_energy = grid, plant_capital = capex, fixed_charges = fixed, upfront = upfront,
-            profit = rev - pen_o - pen_u - fuel - grid - capex - fixed - upfront,
-        ))
+        push!(rows, (scenario = w, p = m.ext[:pw][w], revenue = rev, overdue_penalty = pen_o, drop_penalty = pen_u,
+            fuel = fuel, wear = wear, grid_energy = grid, plant_capital = capex, fixed_charges = fixed, upfront = d.U[k],
+            profit = rev - pen_o - pen_u - fuel - wear - grid - capex - fixed - d.U[k]))
     end
     return DataFrame(rows)
 end
 
-"""Annual generation (GWh, expected over scenarios, undiscounted sum over the horizon) by role:
-bridge = before connection, backup = curtailed hours after connection, btm = other hours."""
-function generation_by_role(d::CaseData, m)
-    o, g = m.ext[:offer], m[:g]
-    out = Dict((i, r) => 0.0 for i in d.I for r in (:bridge, :backup, :btm))
-    for w in m.ext[:W], (y, ys, _) in m.ext[:YG], t in d.T, (i, p) in m.ext[:IPu]
-        v = m.ext[:pw][w] * length(ys) * d.wt[t] * value(g[(i, p), w, y, t]) / 1e3
-        v < 1e-9 && continue
-        role = !connected(o, y) ? :bridge : curt(d, o, y, t) > 0 ? :backup : :btm
-        out[i, role] += v
-    end
-    return out
-end
-
-"""Years after the campus is ready until it can draw power from any source (0 = immediately)."""
-function time_to_power(d::CaseData, m)
-    o = m.ext[:offer]
-    Gv = plant(m)
-    ts = Float64[]
-    d.P[o.k] > 0 && o.ycon < NEVER && push!(ts, o.ycon - 1)
-    for i in d.I, p in PLANS
-        Gv[i, p] > 1e-3 && push!(ts, max(0.0, d.lead[i] - d.B))
-    end
-    return isempty(ts) ? Inf : minimum(ts)
-end
-
-"""Physical outcomes per scenario and year group (annual quantities)."""
-function operations_summary(d::CaseData, m)
-    x, u, o_, g, q = m[:x], m[:u], m[:o_], m[:g], m[:q]
+"""Work and generation per year (averaged over the 15 years, expected over scenarios)."""
+function work_summary(d::CaseData, m)
+    x, u, o, B, g = m[:x], m[:u], m[:o], m[:B], m[:g]
     θ = m.ext[:theta]
-    rows = NamedTuple[]
+    served = dropped = deferred = arrived = 0.0
+    gen = Dict(i => 0.0 for i in d.I)
+    first_rev = 0
     for w in m.ext[:W], (y, ys, _) in m.ext[:YG]
-        ann(f) = sum(d.wt[t] * f(t) for t in d.T)
-        arrived = Dict(j => ann(t -> θ(w, y) * d.A[j, w, t]) for j in d.J)
-        push!(rows, (;
-            scenario = w, years = "$(minimum(ys))–$(maximum(ys))",
-            served_U_pct = 100 * ann(t -> value(x["U", w, y, t])) / arrived["U"],
-            served_D_pct = 100 * ann(t -> value(x["D", w, y, t])) / arrived["D"],
-            dropped_GPUh = ann(t -> sum(value(u[j, w, y, t]) for j in d.J)),
-            overdue_GPUh_h = ann(t -> sum(value(o_[j, w, y, t]) for j in d.J)),
-            grid_GWh = ann(t -> value(q[w, y, t])) / 1e3,
-            (Symbol("gen_", i, "_GWh") => ann(t -> sum(value(g[ip, w, y, t]) for ip in m.ext[:IPu] if ip[1] == i; init = 0.0)) / 1e3 for i in d.I)...,
-        ))
+        pw, ny = m.ext[:pw][w], length(ys)
+        yserved = 0.0
+        for j in d.J
+            for t in d.T
+                wt = pw * ny * d.wt[t]
+                xv = value(x[j, w, y, t])
+                served += wt * xv; yserved += xv
+                dropped += wt * value(u[j, w, y, t])
+                arrived += wt * θ(w, y) * d.A[j, w, t]
+                deferred += wt * max(0.0, xv - θ(w, y) * d.A[j, w, t])  # served work that arrived in an earlier hour
+            end
+        end
+        for i in m.ext[:It], t in d.T
+            gen[i] += pw * ny * d.wt[t] * value(g[i, w, y, t])
+        end
+        if yserved > 1e-6
+            first_rev = first_rev == 0 ? minimum(ys) : min(first_rev, minimum(ys))
+        end
     end
-    return DataFrame(rows)
+    n = length(d.Y)
+    return (served_mGPUh_yr = served / n / 1e6, deferred_mGPUh_yr = deferred / n / 1e6, dropped_mGPUh_yr = dropped / n / 1e6,
+        arrived_mGPUh_yr = arrived / n / 1e6, first_revenue_year = first_rev,
+        (Symbol("gen_", i, "_GWh_yr") => gen[i] / n / 1e3 for i in d.I)...)
 end

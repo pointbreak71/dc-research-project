@@ -1,17 +1,11 @@
 name,value,unit,type,source
 C,117600.0,GPUs,Derived,200 MW IT / 1.7 kW per GPU
-e,0.0017,MW per busy GPU,Data,NVIDIA DGX GB200 user guide: ~120 kW per NVL72 rack of 72 GPUs
-e0,0.0005,MW per idle GPU,Assumption,~30% of busy draw (previous version)
-PUE,1.15,-,Assumption,new liquid-cooled hyperscale build; Uptime 2025 global average is 1.54
-Gmax,300.0,MW,Assumption,"~130% of 230 MW peak, room for N+1 (previous version)"
-WACC,0.08,-,Assumption,"8% discount rate, as in Camus et al. 2025 p.25"
-n_years,15.0,years,Assumption,previous version
+e,0.0017,MW per busy GPU,Data,NVIDIA: ~120 kW per GB200 NVL72 rack of 72 GPUs
+e0,0.0005,MW per idle GPU,Assumption,~30% of busy power
+PUE,1.15,-,Assumption,liquid-cooled build; industry average 1.54 (Holt 2025)
+Gmax,300.0,MW,Assumption,~130% of peak load
+WACC,0.08,-,Data,Camus et al. (2025)
+n_years,15.0,years,Assumption,planning horizon
 hours_per_block,168.0,h,Derived,one representative week
-campus_build_yr,1.5,years,Assumption,data-centre shell 18-24 months (JLL 2026 / industry reporting); midpoint of 12-24 months
-gas_price,3.37,USD/MMBtu,Data,EIA STEO Nov 2026: Henry Hub 2026 average
-reserve_units,1.0,units,Assumption,islanded campus N+1
-accel_cost_per_year,NaN,USD,Assumption,no credible cost curve: WTP reported only
-rev_per_MW,8.0e6,USD/MW-yr,Data,Camus et al. 2025 p.25: median $8m per MW (range $4-12m)
-EBITDA_margin,0.45,-,Data,"Camus et al. 2025 p.25 (Iron Mountain 45.6%, Equinix 49.1%)"
-power_share,0.03454450391511875,-,Derived,"grid energy cost / revenue at θ=1, ERCOT 2025 prices"
-utilisation,0.75,-,Assumption,average GPU utilisation at θ=1 (previous version)
+gas_price,3.75,USD/MMBtu,Data,EIA Short-Term Energy Outlook (delivered)
+utilisation,0.75,-,Assumption,average GPU utilisation at θ=1 (proposal)

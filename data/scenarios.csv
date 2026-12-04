@@ -1,4 +1,4 @@
 w,name,p,theta,source
-S1,Demand as expected,0.5,1.0,Assumption (previous version): utilisation 75% / 52% / 37%
-S2,Weaker demand,0.3,0.7,Assumption (previous version): utilisation 75% / 52% / 37%
-S3,Disappointing demand,0.2,0.5,Assumption (previous version): utilisation 75% / 52% / 37%
+S1,Demand as expected,0.5,1.0,Assumption (proposal)
+S2,Weaker demand,0.3,0.7,Assumption (proposal)
+S3,Disappointing demand,0.2,0.5,Assumption (proposal)

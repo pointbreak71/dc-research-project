@@ -42,3 +42,18 @@ power-down rule for idle GPUs, representative weeks from ERCOT 2025, year aggreg
 `scripts/solve_final.jl` (layers 1–3) is replaced by `scripts/experiments.jl` + `scripts/run_experiments.jl`
 (configuration table A0–C-All, interconnection-wait frontier and acceleration WTP, one-at-a-time
 sensitivities, checks), run in parallel worker processes. Outputs in `outputs/<experiment>/`.
+
+---
+
+# Version 3 (3 Dec 2026): model rebuilt to match the report draft `final_report_adjusted2.docx`
+
+| Change | Why |
+|---|---|
+| Offers reduced to K1 firm (connects at the start of year 5) and K2 flexible (connects in year 1, fully cut in the 144 highest-price hours a year). K0, K3 and acceleration removed. | Report Section 4.3.2 and Table 1. |
+| Technologies: reciprocating engines, aeroderivative turbines, industrial simple-cycle turbines, fuel cells, combined cycle (rented plant removed). Costs per Table 1 (fuel cells at EIA base overnight $7,818/kW, combined cycle at a market $2,200/kW), gas $3.75/MMBtu. | Table 1. |
+| Capacity G_(i,s) by construction start year s ∈ {1, y_k}; commissioned after lead time L_i (1/1/1/0/4 years); paid (CRF × capex + FOM) from commissioning to the end of the horizon. No roles, retire/resale or lease. | Section 4.2, 4.4, 4.5. |
+| Wear cost on hour-to-hour output changes (r⁺, r⁻): $23 / $74 / $56 per MW ramped for aeroderivative / simple-cycle / combined cycle (Kumar et al. 2012); ramp limit 10%/h for fuel cells. | Section 4.5–4.6, 5.2. |
+| Revenue back to $5.00 / $3.50 per GPU-hour (the v2 EBITDA recalibration is dropped). Fixed grid charge charged over the whole horizon. | Section 4.3.4, 4.5. |
+| GPUs: whole fleet on whenever there is grid supply; idle GPUs may be switched off only in hours with no grid supply. Report C5/C6 text and variable list edited to say so. | Agreed with Max (3 Dec): the report's "always on" made the no-generation runs infeasible. |
+| Report Section 6 corrected to the Table 1 base case (firm in year 5, 144 curtailed hours). | Internal consistency. |
+| Experiments rebuilt around Section 6 (Steps 1–5, urgent share 40–80%, compute margin ±50%, wear cost). | Section 6. |

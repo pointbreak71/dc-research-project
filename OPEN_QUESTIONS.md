@@ -1,3 +1,25 @@
+# Open questions for Max (version 3, 3 Dec 2026)
+
+Items specific to the report draft `final_report_adjusted2.docx` and the results added in
+`final_report_adjusted3.docx`:
+
+1. **Construction start years.** The report allows any start year s ∈ S ⊆ Y; the runs use S = {1, y_k}
+   (build now, or when the grid connection arrives). A sentence saying so was added to Section 4.2.
+2. **Bridge plant keeps running.** Under the firm offer the model's 176 MW of fuel cells keep running
+   after the grid arrives (about 64% capacity factor over 15 years) because they are cheaper than the
+   average grid price. So the "bridge" is in effect permanent behind-the-meter supply. Worth a line in
+   the discussion.
+3. **Simple-cycle backup also runs outside curtailed hours** (about 780 full-load hours a year against
+   144 curtailed hours), in high-price hours, because plant role is not fixed in this formulation.
+4. **Break-even curtailment hours are very large** (4,330 h/yr against a year-5 firm connection),
+   because at $5/$3.50 per GPU-hour a year of lost compute dwarfs any curtailment cost.
+5. **Section 4.9 (what the model leaves out), Sections 2 and 9-style discussion, and references are
+   still empty in the draft.**
+
+---
+
+Earlier notes (version 2), kept for reference:
+
 # Open questions for Max
 
 Decisions I made that you should confirm, and every input I could not source. Ordered by how much

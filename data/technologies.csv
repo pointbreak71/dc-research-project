@@ -1,6 +1,6 @@
-i,name,ownership,capex_per_kW,fom_per_kW_yr,lease_per_kW_yr,life_yr,resale_frac,heat_rate_MMBtu_per_MWh,vom,alpha_normal,alpha_hot,ramp,lead_time_yr,unit_MW,min_build_MW,source,type,cG
-E,Reciprocating gas engines (owned),own,2240.0,39.57,0.0,20,0.5,8.295,6.4,0.95,0.92,1.0,2.0,10.0,0.0,"EIA AEO2023 Table 3, internal combustion engine (2022$); lead time EIA 2 yr",Data,34.354150000000004
-F,Solid oxide fuel cells (owned),own,8287.0,37.77,0.0,20,0.5,6.469,0.72,0.98,0.98,0.1,0.25,0.3,0.0,"EIA AEO2026 Table 3, fuel cells (2025$, total overnight); lead time Bloom Energy 'as little as 90 days'",Data,22.52053
-A,Aeroderivative gas turbines (owned),own,2275.0,9.99,0.0,20,0.5,9.447,5.97,0.95,0.88,1.0,2.0,34.0,0.0,"EIA AEO2026 Table 3, CT aeroderivative (2025$); lead time EIA 2 yr; unit GE LM2500XPRESS (~34 MW: 29 units ~1 GW)",Data,37.80639
-C,Combined-cycle gas turbine (owned),own,1086.0,16.23,0.0,30,0.0,6.226,3.49,0.95,0.9,1.0,5.0,300.0,0.0,"EIA AEO2026 Table 3, CC single-shaft (2025$); lead time 5 yr: earliest new CC online 2030+ (Wood Mackenzie via APPA, Jul 2025)",Data+Assumption,24.47162
-R,Rented mobile gas generation (lease),rent,0.0,0.0,300.0,1,0.0,9.447,5.97,0.95,0.88,1.0,0.25,2.5,0.0,Assumption: lease $25/kW-month incl. O&M (no published rate found); performance as aeroderivative; 2.5 MW units (VoltaGrid at xAI),Assumption,37.80639
+i,name,capex_per_kW,fom_per_kW_yr,vom,heat_rate_MMBtu_per_MWh,lead_yr,life_yr,alpha_normal,alpha_hot,ramp,wear_per_MW,source,cG
+E,Reciprocating gas engines,2240.0,39.57,6.4,8.295,1,20,0.95,0.92,1.0,0.0,EIA AEO2023 (internal combustion engine); no wear cost (Wartsila),37.50625
+A,Aeroderivative / mobile gas turbines,2275.0,9.99,5.97,9.447,1,20,0.95,0.88,1.0,22.88,EIA AEO2026 (CT aeroderivative); wear Kumar et al. (2012),41.396249999999995
+S,Industrial simple-cycle turbines,1158.0,7.18,4.17,9.142,1,20,0.95,0.88,1.0,73.645,EIA AEO2026 (CT industrial frame); wear Kumar et al. (2012),38.4525
+F,Solid oxide fuel cells,7818.0,37.77,0.72,6.469,0,20,0.98,0.98,0.1,0.0,"EIA AEO2026 (fuel cells, base overnight); ramp-limited",24.97875
+C,Combined-cycle plant,2200.0,16.23,3.49,6.226,4,30,0.95,0.9,1.0,56.485,Capex GridLab (2025) market cost; O&M and heat rate EIA AEO2026; wear Kumar et al. (2012),26.8375

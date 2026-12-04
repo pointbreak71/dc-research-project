@@ -1,8 +1,8 @@
-"""Figures for the final report. Every figure is drawn from a CSV in outputs/ (written by
+"""Figures for the results section. Every figure is drawn from a CSV in outputs/ (written by
 scripts/run_experiments.jl) and saved to outputs/figures/.
 
-Static PNGs for a Word document (light mode). Categorical colours in the fixed order of the
-dataviz reference palette: blue, orange, aqua, yellow, magenta, green.
+Static PNGs for the Word report (light mode). Categorical colours in the fixed order of the
+dataviz reference palette.
 """
 
 import csv
@@ -20,6 +20,8 @@ FIG = OUT / "figures"
 FIG.mkdir(parents=True, exist_ok=True)
 SLOTS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008a17", "#6a4ce2", "#ec4647"]
 INK, MUTED, GRID = "#191919", "#666666", "#e4e3de"
+TECH = [("E", "Reciprocating engines"), ("A", "Aeroderivative turbines"), ("S", "Industrial simple-cycle"),
+        ("F", "Fuel cells"), ("C", "Combined cycle")]
 plt.rcParams.update({"font.family": "Arial", "font.size": 8})
 
 
@@ -52,164 +54,82 @@ def save(fig, name):
     print("wrote", FIG / name)
 
 
-# ------------------------------------------------------------------ 1. NPV breakdown by configuration
-def fig_breakdown():
-    br = rows("configs/npv_breakdown.csv")
-    cfg = [r["config"] for r in rows("configs/config_table.csv")]
-    comps = [
-        ("Compute margin, net of penalties", lambda r: f(r["revenue"]) - f(r["overdue_penalty"]) - f(r["drop_penalty"]), 1),
-        ("Grid energy", lambda r: f(r["grid_energy"]), -1),
-        ("Grid charges (fixed + upfront)", lambda r: f(r["fixed_charges"]) + f(r["upfront"]), -1),
-        ("Onsite plant capital and O&M", lambda r: f(r["plant_capital"]), -1),
-        ("Onsite fuel and VOM", lambda r: f(r["fuel"]), -1),
-    ]
-    by = defaultdict(dict)
-    for r in br:
-        by[r["config"]][r["scenario"]] = r
-    exp = {}
-    for c in cfg:
-        p = {s: f(r["p"]) for s, r in by[c].items()}
-        exp[c] = {name: sum(p[s] * fn(by[c][s]) for s in p) for name, fn, _ in comps}
-    low = {c: {name: fn(by[c]["S3"]) for name, fn, _ in comps} for c in cfg}
-
-    fig, ax = plt.subplots(figsize=(7.0, 3.5))
-    x = list(range(len(cfg)))
-    wbar = 0.36
-    for k, (vals, off, alpha, lab) in enumerate(((exp, -0.2, 1.0, "expected"), (low, 0.2, 0.55, "low demand (S3)"))):
-        pos_bottom = [0.0] * len(cfg)
-        neg_bottom = [0.0] * len(cfg)
-        for ci, (name, _, sign) in enumerate(comps):
-            h = [vals[c][name] / 1e9 for c in cfg]
-            if sign > 0:
-                ax.bar([xi + off for xi in x], h, wbar, bottom=pos_bottom, color=SLOTS[ci], alpha=alpha,
-                       edgecolor="white", linewidth=0.6, label=name if k == 0 else None)
-                pos_bottom = [a + b for a, b in zip(pos_bottom, h)]
-            else:
-                hn = [-v for v in h]
-                ax.bar([xi + off for xi in x], hn, wbar, bottom=neg_bottom, color=SLOTS[ci], alpha=alpha,
-                       edgecolor="white", linewidth=0.6, label=name if k == 0 else None)
-                neg_bottom = [a + b for a, b in zip(neg_bottom, hn)]
-        npv = [sum(vals[c][n] * s for n, _, s in comps) / 1e9 for c in cfg]
-        ax.scatter([xi + off for xi in x], npv, s=14, color=INK, zorder=4, marker="o" if k == 0 else "D",
-                   edgecolors="white", linewidths=0.8, label=f"NPV, {lab}")
-    ax.axhline(0, color=MUTED, lw=0.8)
-    ax.set_xticks(x)
-    ax.set_xticklabels(cfg)
-    ax.text(0.0, 1.02, "Left bar of each pair: expected over scenarios. Right (lighter): low-demand scenario S3.",
-            transform=ax.transAxes, fontsize=7, color=MUTED)
-    ax.legend(frameon=False, fontsize=6.8, ncol=3, loc="upper center", bbox_to_anchor=(0.5, -0.13), labelcolor=INK)
-    style(ax, "", "NPV component (USD bn)")
-    save(fig, "fig1_npv_breakdown.png")
-
-
-# ------------------------------------------------------------------ 2. frontier: NPV vs interconnection wait
-def fig_frontier():
-    fr = rows("frontier/frontier.csv")
-    cfg = {r["config"]: r for r in rows("configs/config_table.csv")}
-    series = [
-        ("Firm, no plant", "Firm, wait (no plant)"),
-        ("Firm + bridge", "Firm + bridge (best technology)"),
-        ("Firm + owned bridge", "Firm + owned bridge only"),
-        ("Split, all plant roles", "Split firm + conditional firm"),
-    ]
+# ------------------------------------------------------------------ 1. NPV of each offer against curtailment hours
+def fig_values():
+    curve = sorted((f(r["curtail_h"]), f(r["K2_npv"]) / 1e9) for r in rows("breakeven/flexible_curve.csv"))
+    gen = sorted((f(r["curtail_h"]), f(r["npv"]) / 1e9) for r in rows("generation/backup_by_curtailment.csv"))
+    base = {(r["offer"], r["generation"]): f(r["npv"]) / 1e9 for r in rows("base/base.csv")}
+    xmax = 2100
     fig, ax = plt.subplots(figsize=(7.0, 3.3))
-    for k, (key, lab) in enumerate(series):
-        pts = sorted((int(r["T_firm"]), f(r["npv"]) / 1e9, r) for r in fr if r["strategy"] == key)
-        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-        ax.plot(xs, ys, color=SLOTS[k], lw=2, marker="o", ms=5, mec="white", mew=1.2, label=lab)
-        # mark where the chosen plant technology changes
-        prev = None
-        for T, v, r in pts:
-            names = {"E": "engines", "F": "fuel cells", "A": "aeroderivatives", "C": "CCGT", "R": "rented"}
-            techs = " + ".join(names[i] for i in "EFACR" if f(r[f"G_{i}_keep"]) + f(r[f"G_{i}_ret"]) > 0.5) or "none"
-            if prev is not None and techs != prev:
-                ax.annotate(techs, (T, v), textcoords="offset points", xytext=(4, -11 if k >= 2 else 6),
-                            ha="left", fontsize=6.5, color=INK)
-            prev = techs
-    flex = f(cfg["C-All"]["best_K2"]) / 1e9      # flexible offer, all plant roles available
-    isl = f(cfg["C-All"]["best_K0"]) / 1e9
-    ax.axhline(flex, color=SLOTS[4], lw=1.6, ls=(0, (5, 3)), label="Flexible from year 1 (+ backup)")
-    ax.axhline(isl, color=SLOTS[5], lw=1.6, ls=(0, (2, 2)), label="Islanded behind the meter")
+    xs, ys = zip(*[p for p in curve if p[0] <= xmax])
+    ax.plot(xs, ys, color=SLOTS[1], lw=2, label="Flexible, no generation")
+    xs, ys = zip(*[p for p in gen if p[0] <= xmax])
+    ax.plot(xs, ys, color=SLOTS[1], lw=2, ls=(0, (4, 2)), label="Flexible + generation (backup)")
+    ax.axhline(base[("K1", "false")], color=SLOTS[0], lw=2, label="Firm (year 5), no generation")
+    ax.axhline(base[("K1", "true")], color=SLOTS[0], lw=2, ls=(0, (4, 2)), label="Firm (year 5) + generation (bridge)")
+    ax.axvline(144.5, color=MUTED, lw=0.8, ls=":")
+    ax.set_xlim(0, xmax)
+    ax.text(160, 15.0, "base case: 144 h", fontsize=7, color=MUTED)
+    ax.legend(frameon=False, fontsize=7, labelcolor=INK, loc="center right")
+    style(ax, "Curtailed hours per year under the flexible offer", "Expected NPV (USD bn)")
+    save(fig, "fig1_values.png")
+
+
+# ------------------------------------------------------------------ 2. break-even curve (+ urgent-share sensitivity)
+def fig_breakeven():
+    base = sorted((int(r["firm_year"]), f(r["breakeven_h"])) for r in rows("breakeven/breakeven.csv"))
+    sens = defaultdict(list)
+    for r in rows("sensitivity/breakeven_by_case.csv"):
+        if r["group"] == "Urgent share" and "base" not in r["case"]:
+            sens[r["case"]].append((int(r["firm_year"]), f(r["breakeven_h"])))
+    fig, ax = plt.subplots(figsize=(7.0, 3.2))
+    cols = {"40%": SLOTS[2], "50%": SLOTS[3], "70%": SLOTS[4], "80%": SLOTS[5]}
+    for c in ("40%", "50%", "70%", "80%"):
+        pts = sorted(sens[c])
+        ax.plot([p[0] for p in pts], [max(1, min(p[1], 8760)) for p in pts], color=cols[c], lw=1.4, marker="o", ms=4,
+                mec="white", mew=1, label=f"Urgent share {c}")
+    ax.plot([p[0] for p in base], [max(1, min(p[1], 8760)) for p in base], color=SLOTS[0], lw=2.4, marker="o", ms=6,
+            mec="white", mew=1.4, label="Base case (urgent share 60%)", zorder=4)
+    for y, v in base:
+        ax.annotate(f"{v:,.0f} h", (y, max(1, v)), textcoords="offset points", xytext=(0, 8), ha="center", fontsize=7, color=INK)
+    ax.set_yscale("log")
     ax.set_xticks(range(1, 7))
-    ax.legend(frameon=False, fontsize=7, labelcolor=INK, loc="lower left")
-    style(ax, "Year the firm grid connection arrives (campus ready at start of year 1)", "Expected NPV (USD bn)")
-    save(fig, "fig2_frontier.png")
+    ax.set_xlim(0.7, 6.3)
+    ax.text(0.01, 0.97, "Below a line, flexible service is worth more; above it, firm service is.",
+            transform=ax.transAxes, ha="left", va="top", fontsize=7, color=MUTED)
+    ax.legend(frameon=False, fontsize=7, labelcolor=INK, loc="lower right")
+    style(ax, "Year the firm connection arrives", "Break-even curtailed hours per year (log)")
+    save(fig, "fig2_breakeven.png")
 
 
-# ------------------------------------------------------------------ 3. WTP for one year of acceleration
-def fig_wtp():
-    w = rows("frontier/wtp_acceleration.csv")
-    series = [("Firm, no plant", "No bridge available"), ("Firm + bridge", "Bridge generation available")]
-    fig, ax = plt.subplots(figsize=(7.0, 2.8))
-    width = 0.38
-    for k, (key, lab) in enumerate(series):
-        pts = sorted((int(r["from_year"]), f(r["wtp"]) / 1e6) for r in w if r["strategy"] == key)
-        xs = [p[0] + (k - 0.5) * width for p in pts]
-        ax.bar(xs, [p[1] for p in pts], width * 0.92, color=SLOTS[k], label=lab)
-        for x, (_, v) in zip(xs, pts):
-            ax.text(x, v, f"{v:,.0f}", ha="center", va="bottom", fontsize=6.5, color=INK)
-    years = sorted({int(r["from_year"]) for r in w})
-    ax.set_xticks(years)
-    ax.set_xticklabels([f"{y}→{y-1}" for y in years])
-    ax.legend(frameon=False, fontsize=7, labelcolor=INK)
-    style(ax, "Firm connection moved one year earlier (from year → to year)", "Max. willingness to pay (USD m)")
-    save(fig, "fig3_wtp.png")
+# ------------------------------------------------------------------ 3. generation built: backup and bridge
+def fig_generation():
+    bk = sorted(rows("generation/backup_by_curtailment.csv"), key=lambda r: f(r["curtail_h"]))
+    bk = [r for r in bk if f(r["curtail_h"]) <= 2100]
+    br = sorted(rows("generation/bridge_by_firm_year.csv"), key=lambda r: int(r["firm_year"]))
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(7.0, 3.0), gridspec_kw={"width_ratios": [1.25, 1]}, sharey=True)
+    xs = [f(r["curtail_h"]) for r in bk]
+    used = [(i, n) for i, n in TECH if any(f(r[f"G_{i}"]) > 0.5 for r in bk + br)]
+    colors = {i: SLOTS[k] for k, (i, _) in enumerate(TECH)}
+    a1.stackplot(xs, *[[f(r[f"G_{i}"]) for r in bk] for i, _ in used], colors=[colors[i] for i, _ in used],
+                 labels=[n for _, n in used], edgecolor="white", linewidth=0.5)
+    a1.set_xlim(0, 2050)
+    a1.set_title("Flexible offer: backup by curtailed hours", fontsize=8.5, color=INK)
+    style(a1, "Curtailed hours per year", "Capacity built (MW)")
+    yrs = [int(r["firm_year"]) for r in br]
+    bottom = [0.0] * len(br)
+    for i, n in used:
+        h = [f(r[f"G_{i}"]) for r in br]
+        a2.bar(yrs, h, 0.62, bottom=bottom, color=colors[i], edgecolor="white", linewidth=1)
+        bottom = [a + b for a, b in zip(bottom, h)]
+    a2.set_xticks(yrs)
+    a2.set_title("Firm offer: generation by connection year", fontsize=8.5, color=INK)
+    style(a2, "Year the firm connection arrives", "")
+    a1.legend(frameon=False, fontsize=7, labelcolor=INK, loc="upper left")
+    save(fig, "fig3_generation.png")
 
 
-# ------------------------------------------------------------------ 4. sensitivity
-def fig_sensitivity():
-    s = rows("sensitivity/sensitivity.csv")
-    base = {r["config"]: r for r in rows("configs/config_table.csv")}["C-All"]
-    offers = [("K2", "Flexible (K2)"), ("K3", "Split (K3)"), ("K1", "Firm + plant (K1)"), ("K0", "Islanded (K0)")]
-    labels = ["Base case"] + [f'{r["group"]}: {r["case"]}' for r in s]
-    data = [base] + s
-    fig, ax = plt.subplots(figsize=(7.0, 4.2))
-    ys = list(range(len(data)))
-    for k, (key, lab) in enumerate(offers):
-        xs = []
-        for r in data:
-            best = max(f(r[f"best_{o}"]) for o, _ in offers if r[f"best_{o}"] not in ("", "NaN"))
-            v = r[f"best_{key}"]
-            xs.append((f(v) - best) / 1e6 if v not in ("", "NaN") else None)
-        pts = [(x, y) for x, y in zip(xs, ys) if x is not None]
-        ax.scatter([p[0] for p in pts], [p[1] for p in pts], s=26, color=SLOTS[[1, 3, 0, 5][k]], edgecolors="white",
-                   linewidths=0.8, zorder=3, label=lab)
-    ax.axvline(0, color=MUTED, lw=0.8)
-    ax.set_yticks(ys)
-    ax.set_yticklabels(labels, fontsize=7)
-    ax.invert_yaxis()
-    ax.set_xlim(-900, 40)
-    ax.set_xticks(range(-800, 1, 200))
-    ax.set_xticklabels([f"{v:,}" for v in range(-800, 1, 200)])
-    ax.grid(axis="x", color=GRID, lw=0.8)
-    ax.legend(frameon=False, fontsize=7, labelcolor=INK, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=4)
-    style(ax, "Expected NPV relative to the best option in that case (USD m; 0 = chosen)", "", ygrid=False)
-    save(fig, "fig4_sensitivity.png")
-
-
-# ------------------------------------------------------------------ A1. prices: actual vs modelled
-def fig_prices():
-    actual = sorted((f(r["HB_HUBAVG"]) for r in csv.DictReader(open(ROOT / "data" / "ercot_dam_2025.csv"))), reverse=True)
-    hrs = list(csv.DictReader(open(ROOT / "data" / "hours.csv")))
-    pts = sorted(((f(r["lambda"]), f(r["w"])) for r in hrs), reverse=True)
-    xs, ys, cum = [], [], 0.0
-    for p, w in pts:
-        xs += [cum, cum + w]
-        ys += [p, p]
-        cum += w
-    fig, ax = plt.subplots(figsize=(7.0, 2.8))
-    ax.plot(range(1, len(actual) + 1), actual, color=SLOTS[0], lw=2, label="ERCOT 2025, all 8,760 hours (HB_HUBAVG)")
-    ax.plot(xs, ys, color=SLOTS[1], lw=2, label="Model: 5 representative weeks, weighted")
-    ax.set_yscale("symlog", linthresh=100)
-    ax.set_yticks([0, 25, 50, 75, 100, 200, 500, 1000])
-    ax.set_yticklabels(["0", "25", "50", "75", "100", "200", "500", "1,000"])
-    ax.set_xlim(0, 8760)
-    ax.legend(frameon=False, fontsize=7, labelcolor=INK)
-    style(ax, "Hours of the year, ranked by price", "Day-ahead price (USD/MWh)")
-    save(fig, "figA1_prices.png")
-
-
-for fn in (fig_breakdown, fig_frontier, fig_wtp, fig_sensitivity, fig_prices):
+for fn in (fig_values, fig_breakeven, fig_generation):
     try:
         fn()
     except FileNotFoundError as e:

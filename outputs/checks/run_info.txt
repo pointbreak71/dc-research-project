@@ -1,1 +1,1 @@
-finished 2026-11-30T15:43:36.586; wall time 2218.0 s; workers 1; Gurobi threads each 0; machine arm64-apple-darwin25.6.0, 8 threads, 8.0 GB RAM; Apple M1
+finished 2026-12-03T20:09:12.578; task time 1262.0 s; 613 solves; arm64-apple-darwin25.6.0, 8 threads, 8.0 GB RAM
