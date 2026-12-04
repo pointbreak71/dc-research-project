@@ -32,3 +32,11 @@ package-lock.json
 
 # Instructions for the AI assistant (kept locally)
 INSTRUCTIONS.md
+
+# Generated results and local-only material (not in the repo)
+outputs/
+reports/
+scripts/archive/
+test/
+CHANGE_LOG.md
+OPEN_QUESTIONS.md

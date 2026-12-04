@@ -1,9 +1,0 @@
-name,value,unit,source
-C,117600.0,GPUs,final doc table 3: 200 MW IT / 1.7 kW
-e,0.0017,MW per busy GPU,final doc table 3: 120 kW / 72 GPUs (GB200 NVL72)
-e0,0.0005,MW per idle GPU,final doc table 3 (~30% of busy)
-PUE,1.15,-,proposal 7.1 (facility peak 230 MW = 200 MW x 1.15)
-Gmax,300.0,MW,final doc table 5: G_E + G_F <= 300 MW
-WACC,0.08,-,proposal model settings
-n_years,15.0,years,proposal model settings
-hours_per_block,168.0,h,1 representative week

@@ -2,8 +2,7 @@
 
 Every input CSV in `data/` has a `source` column (and, where relevant, a `type`: Data, Derived,
 Assumption, Calibrated). This file gives the full references and URLs. "Opened" means the page or
-PDF was read when the value was taken; anything not opened is marked and listed in
-`OPEN_QUESTIONS.md`.
+PDF was read when the value was taken; anything not opened is marked as such.
 
 | Key | Reference | URL | Used for |
 |---|---|---|---|
@@ -23,7 +22,7 @@ PDF was read when the value was taken; anything not opened is marked and listed 
 | Google 2026 | Google, demand-response milestone, 19 Mar 2026 (opened) | https://blog.google/innovation-and-ai/infrastructure-and-cloud/global-network/demand-response-data-center-milestone/ | 1 GW of demand response in utility contracts |
 | ConstructionOwners 2026 | N. Coelho, "How long it actually takes to power a data center in 2026", 1 Jul 2026 (opened), citing JLL 2026 Global Data Center Outlook | https://www.constructionowners.com/insights/how-long-it-actually-takes-to-power-a-data-center-in-2026-a-u-s-market-by-market-reality-check | shell build 18–24 months; national average grid wait ~4 years |
 
-Not opened (search-result text only; see `OPEN_QUESTIONS.md`): Rabobank "The sprint" (Jun 2026;
+Not opened (search-result text only): Rabobank "The sprint" (Jun 2026;
 BTM $100–165/MWh vs grid $90–95/MWh), Cleanview Stargate Abilene report (paywalled; ~360 MW of
 turbines incl. LM2500XPRESS), Uptime Institute 2025 survey (PUE 1.54), PUCT Project 58481 filing
 ($50,000/MW security; ~$164,000/MW upgrade estimate from a Pennsylvania utility).

@@ -1,3 +1,0 @@
-i,name,capex_per_kW,fom_per_kW_yr,IG,heat_rate_MMBtu_per_MWh,vom,cG,alpha_normal,alpha_hot,ramp,yG,source
-E,"Reciprocating gas engines (~10 MW units, e.g. Wartsila 34SG)",2240.0,40.0,270000.0,8.295,6.4,37.50625,0.95,0.92,1.0,2,"15.S09 project final, table 5"
-F,"Solid oxide fuel cells (~300 kW modules, e.g. Bloom)",4000.0,45.0,450000.0,6.469,0.6,24.858750000000004,0.98,0.98,0.1,1,"15.S09 project final, table 5"

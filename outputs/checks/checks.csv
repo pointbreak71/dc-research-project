@@ -1,6 +1,0 @@
-check,pass,detail
-year aggregation exact,true,1.683037e+10 vs 1.683037e+10
-"flexible, no generation: no compute in curtailed hours; urgent work lost only then",true,compute in curtailed hours 0.0e+00; urgent dropped outside them 0.0e+00; deferrable dropped 0 GPU-h
-"firm, no generation: no compute before connection; fleet on once connected",true,0.0e+00 GPU-h before connection
-NPV components non-negative,true,min component 0.00e+00
-no generation before commissioning,true,max output 0.0e+00 MW
